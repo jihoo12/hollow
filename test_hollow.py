@@ -1,0 +1,594 @@
+import base64
+import io
+import json
+import os
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import hollow
+import oauth
+import storage
+
+
+def jwt(**claims):
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
+
+
+def sse(*events):
+    data = "".join(f"data: {json.dumps(event)}\r\n\r\n" for event in events)
+    return io.BytesIO(data.encode())
+
+
+def invoke(*args):
+    with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+        code = hollow.main(list(args))
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+class TestHollow(unittest.TestCase):
+    def test_run_bash_basic(self):
+        out = hollow.run_bash("echo hello")
+        self.assertIn("hello", out)
+        self.assertIn("[exit_code=0]", out)
+
+    def test_run_bash_timeout(self):
+        out = hollow.run_bash("sleep 2", timeout=1)
+        self.assertIn("[timed out after 1s]", out)
+        self.assertIn("[exit_code=124]", out)
+
+    def test_run_bash_truncation(self):
+        out = hollow.run_bash("python3 -c \"print('a' * 25000)\"")
+        self.assertIn("...[truncated", out)
+        self.assertIn("[exit_code=0]", out)
+
+    def test_build_initial_messages(self):
+        self.assertEqual(hollow.build_initial_messages(""), [])
+        self.assertEqual(
+            hollow.build_initial_messages("hi"),
+            [{"role": "system", "content": "hi"}],
+        )
+
+    def test_agent_loop_with_bash_tool(self):
+        responses = [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "bash",
+                            "arguments": json.dumps({"command": "echo 42"}),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "The answer is 42.",
+            },
+        ]
+
+        messages = hollow.build_initial_messages(hollow.DEFAULT_PROMPT_FILE.read_text().strip())
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with (
+            patch.object(hollow, "call_llm", side_effect=responses) as mock_llm,
+            patch("sys.stdout", stdout),
+            patch("sys.stderr", stderr),
+        ):
+            hollow.run_turn(
+                messages,
+                "print 42",
+                base_url="http://example.invalid/v1",
+                api_key="test",
+                model="test-model",
+            )
+
+        self.assertEqual(mock_llm.call_count, 2)
+        self.assertIn("The answer is 42.", stdout.getvalue())
+        self.assertEqual(messages[2]["role"], "assistant")
+        self.assertEqual(messages[3]["role"], "tool")
+        self.assertIn("42", messages[3]["content"])
+        self.assertEqual(messages[4]["content"], "The answer is 42.")
+
+    def test_invalid_tool_args_handled_gracefully(self):
+        res = hollow.execute_tool("bash", "{bad json", timeout=5, confirm=False)
+        self.assertIn("[error] invalid arguments", res)
+
+    def test_rollback_on_llm_error(self):
+        messages = hollow.build_initial_messages("sys")
+        with patch.object(hollow, "call_llm", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                hollow.run_turn(
+                    messages,
+                    "hello",
+                    base_url="http://example.invalid/v1",
+                    api_key="test",
+                    model="test-model",
+                )
+        self.assertEqual(len(messages), 1)
+
+
+class TestPromptAndSessions(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.directory = self.root / "sessions"
+        stack.enter_context(patch.dict(os.environ, {"OPENAI_API_KEY": "test"}, clear=True))
+        stack.enter_context(patch.object(hollow, "load_dotenv"))
+
+    def cli(self, *args):
+        return invoke("--sessions-dir", str(self.directory), *args)
+
+    def test_default_prompt_is_relative_to_script(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        prompt = hollow.load_system_prompt(hollow.parse_args([]))
+        self.assertEqual(prompt, "You are a helpful assistant with a bash tool. Use it when needed.")
+
+    def test_prompt_file_and_direct_override_precedence(self):
+        env_file = self.root / "env.md"
+        env_file.write_text("environment file\n", encoding="utf-8")
+        flag_file = self.root / "flag.md"
+        flag_file.write_text("flag file\n", encoding="utf-8")
+        with patch.dict(os.environ, {"HOLLOW_PROMPT_FILE": str(env_file)}):
+            self.assertEqual(hollow.load_system_prompt(hollow.parse_args([])), "environment file")
+            args = hollow.parse_args(["--prompt-file", str(flag_file)])
+            self.assertEqual(hollow.load_system_prompt(args), "flag file")
+        missing = ["--prompt-file", str(self.root / "missing.md")]
+        with patch.dict(os.environ, {"HOLLOW_SYSTEM_PROMPT": "from environment"}):
+            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing)), "from environment")
+            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing + ["--system", "direct"])), "direct")
+            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing + ["--system", ""])), "")
+        with patch.dict(os.environ, {"HOLLOW_SYSTEM_PROMPT": ""}):
+            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing)), "")
+
+    def test_blank_prompt_omits_chat_system_message(self):
+        blank = self.root / "blank.md"
+        blank.write_text("\n  \n", encoding="utf-8")
+        with patch.object(hollow, "call_llm", return_value={"content": "answer"}) as call:
+            code, _, stderr = self.cli("--prompt-file", str(blank), "question")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(call.call_args.args[0][0], {"role": "user", "content": "question"})
+
+    def test_save_list_and_resume_by_id_prefix_and_latest(self):
+        with (
+            patch.object(hollow, "call_llm", return_value={"content": "answer"}) as call,
+            patch.object(storage.secrets, "token_hex", side_effect=["1aaaaaaa", "2bbbbbbb"]),
+        ):
+            code, stdout, stderr = self.cli("-m", "first-model", "첫 질문\n다음 줄")
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(stdout, "answer\n")
+            first = storage.load_session(self.directory)
+            self.assertRegex(first["id"], r"^\d{8}-\d{6}-[a-f0-9]{8}$")
+            self.assertEqual(stderr.count(first["id"]), 2)
+            self.assertEqual(first["auth_mode"], "api-key")
+            self.assertLessEqual(first["created_at"], first["updated_at"])
+            self.assertEqual(len(first["messages"]), 3)
+            self.assertEqual(self.cli("second thread")[0], 0)
+            second = storage.load_session(self.directory)
+            self.assertNotEqual(second["id"], first["id"])
+
+            code, listing, stderr = self.cli("--sessions", "--prompt-file", "missing.md")
+            self.assertEqual(code, 0, stderr)
+            self.assertIn(second["id"], listing.splitlines()[0])
+            self.assertIn(first["id"], listing.splitlines()[1])
+            self.assertIn(first["updated_at"], listing)
+            self.assertIn("3 messages  첫 질문 다음 줄", listing)
+
+            code, _, stderr = self.cli("--resume", first["id"], "third turn")
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(call.call_args.kwargs["model"], "first-model")
+            prefix = first["id"][:-4]
+            self.assertEqual(self.cli("--resume", prefix, "resumed by prefix")[0], 0)
+            for flags in (("--continue",), ("-c",)):
+                self.assertEqual(self.cli(*flags, "another turn")[0], 0)
+            with patch("builtins.input", return_value="/quit"):
+                code, _, stderr = self.cli("--resume")
+            self.assertEqual(code, 0, stderr)
+            self.assertIn(first["id"], stderr)
+        resumed = storage.load_session(self.directory, first["id"])
+        self.assertEqual(resumed["created_at"], first["created_at"])
+        self.assertGreater(resumed["updated_at"], first["updated_at"])
+        self.assertEqual(len(resumed["messages"]), 11)
+
+    def test_session_directory_environment_and_ambiguous_prefix(self):
+        with (
+            patch.dict(os.environ, {"HOLLOW_SESSIONS_DIR": str(self.directory)}),
+            patch.object(hollow, "call_llm", return_value={"content": "answer"}),
+            patch.object(storage.secrets, "token_hex", side_effect=["abcdef01", "abcdef02"]),
+        ):
+            self.assertEqual(invoke("first")[0], 0)
+            self.assertEqual(invoke("second")[0], 0)
+            code, _, error = invoke("--resume", storage.load_session(self.directory)["id"][:4])
+            self.assertEqual(code, 1)
+            self.assertIn("Ambiguous session prefix", error)
+            self.assertIn("not found", invoke("--resume", "../unknown")[2])
+
+    def test_resume_replaces_saved_system_prompt_with_current_override(self):
+        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+            self.assertEqual(self.cli("--system", "previous", "question")[0], 0)
+            self.assertEqual(self.cli("-c", "--system", "", "follow-up")[0], 0)
+        messages = storage.load_session(self.directory)["messages"]
+        self.assertEqual([msg["role"] for msg in messages], ["user", "assistant", "user", "assistant"])
+
+    def test_repl_sessions_resume_new_clear_and_quit(self):
+        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+            self.assertEqual(self.cli("original thread")[0], 0)
+            first = storage.load_session(self.directory)
+            commands = ["/resume", "/sessions", "/new", "second thread", f"/resume {first['id']}", "/clear", "/quit"]
+            with patch("builtins.input", side_effect=commands):
+                code, stdout, stderr = self.cli()
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("original thread", stdout)
+        self.assertIn("[cleared]", stderr)
+        self.assertTrue(stderr.rstrip().endswith(f"[session {first['id']}]"))
+        saved = storage.list_sessions(self.directory)
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved[0]["id"], first["id"])
+        self.assertEqual([msg["role"] for msg in saved[0]["messages"]], ["system"])
+        self.assertEqual(saved[1]["messages"][1]["content"], "second thread")
+
+    def test_failed_turn_after_tool_keeps_saved_session(self):
+        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+            self.assertEqual(self.cli("first turn")[0], 0)
+        path = next(self.directory.glob("*.json"))
+        original = path.read_bytes()
+        tool_call = {"id": "call_1", "function": {"name": "bash", "arguments": '{"command":"echo 42"}'}}
+        with (
+            patch.object(hollow, "call_llm", side_effect=[{"tool_calls": [tool_call]}, RuntimeError("failed")]),
+            patch.object(hollow, "execute_tool", return_value="42") as run_tool,
+        ):
+            code, _, stderr = self.cli("-c", "failed follow-up")
+        run_tool.assert_called_once()
+        self.assertEqual(code, 1)
+        self.assertIn("failed", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_incomplete_first_turn_is_not_saved(self):
+        code, _, stderr = self.cli("--max-steps", "0", "question")
+        self.assertEqual(code, 1)
+        self.assertIn("max_steps=0", stderr)
+        self.assertEqual(storage.list_sessions(self.directory), [])
+
+    def test_failed_save_keeps_in_memory_and_disk_state(self):
+        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+            self.assertEqual(self.cli("first turn")[0], 0)
+            session = storage.load_session(self.directory)
+            original = storage.load_session(self.directory)
+            args = hollow.parse_args(["--sessions-dir", str(self.directory)])
+            with patch.object(Path, "replace", side_effect=OSError("disk error")):
+                with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, "disk error"):
+                    hollow.run_session_turn(args, session, None, "failed follow-up")
+        self.assertEqual(session, original)
+        self.assertEqual(storage.load_session(self.directory), original)
+        self.assertEqual(len(list(self.directory.iterdir())), 2)  # JSON and its lock file.
+
+    def test_stale_session_cannot_overwrite_saved_turn(self):
+        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+            self.assertEqual(self.cli("first turn")[0], 0)
+            stale = storage.load_session(self.directory)
+            self.assertEqual(self.cli("-c", "second turn")[0], 0)
+        with self.assertRaisesRegex(RuntimeError, "changed on disk"):
+            storage.save_session(self.directory, stale, stale["model"], stale["auth_mode"], [])
+        self.assertEqual(len(storage.load_session(self.directory)["messages"]), 5)
+
+
+class TestOAuth(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.hollow_auth = self.home / ".hollow" / "auth.json"
+        self.codex_auth = self.home / ".codex" / "auth.json"
+        stack.enter_context(patch.dict(os.environ, {}, clear=True))
+        stack.enter_context(patch.object(Path, "home", return_value=self.home))
+        stack.enter_context(patch.object(hollow, "load_dotenv"))
+
+    def test_custom_chat_endpoint_uses_existing_chat_request(self):
+        reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"hello"}}]}')
+        storage.write_json(self.hollow_auth, {"access_token": "oauth-token"})
+        with patch.object(hollow.urllib.request, "urlopen", return_value=reply) as post:
+            code, stdout, stderr = invoke(
+                "--base-url", "http://example.invalid/v1/", "--api-key", "api-token",
+                "--sessions-dir", str(self.home / "sessions"), "--system", "", "hi",
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout, "hello\n")
+        request = post.call_args.args[0]
+        self.assertEqual(request.full_url, "http://example.invalid/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer api-token")
+        self.assertEqual(json.loads(request.data), {
+            "model": hollow.DEFAULT_MODEL, "tools": hollow.TOOLS,
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+
+    def test_chat_request_omits_codex_reasoning_metadata(self):
+        messages = [{"role": "assistant", "content": "answer", "reasoning_items": [{"type": "reasoning"}]}]
+        reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"hello"}}]}')
+        with patch.object(hollow.urllib.request, "urlopen", return_value=reply) as post:
+            hollow.call_llm(messages, base_url=hollow.DEFAULT_BASE_URL, api_key="key", model="chat-model")
+        self.assertEqual(json.loads(post.call_args.args[0].data)["messages"], [{"role": "assistant", "content": "answer"}])
+
+    def test_pkce_and_authorization_url(self):
+        verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        self.assertEqual(oauth.pkce_challenge(verifier), challenge)
+        url = urllib.parse.urlsplit(oauth.authorization_url(verifier, "expected-state"))
+        self.assertEqual(f"{url.scheme}://{url.netloc}{url.path}", oauth.AUTHORIZE_URL)
+        self.assertEqual(dict(urllib.parse.parse_qsl(url.query)), {
+            "response_type": "code", "client_id": oauth.CLIENT_ID, "redirect_uri": oauth.REDIRECT_URI,
+            "code_challenge": challenge, "code_challenge_method": "S256", "state": "expected-state",
+            "scope": "openid profile email offline_access", "originator": "hollow",
+            "id_token_add_organizations": "true", "codex_cli_simplified_flow": "true",
+        })
+
+    def test_callback_state_and_manual_fallback(self):
+        callback = oauth.REDIRECT_URI + "?code=test-code&state=expected"
+        self.assertEqual(oauth.callback_code(callback, "expected"), "test-code")
+        with self.assertRaisesRegex(ValueError, "state"):
+            oauth.callback_code(callback, "different")
+        with self.assertRaisesRegex(ValueError, "callback URL"):
+            oauth.callback_code(callback.replace("localhost", "example.invalid"), "expected")
+        for pasted in (callback, "test-code"):
+            with (
+                patch.object(oauth, "HTTPServer", side_effect=OSError("port is busy")),
+                patch.object(oauth.webbrowser, "open") as open_browser,
+                patch("builtins.input", return_value=pasted), redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(oauth.receive_code("https://example.invalid/sign-in", "expected"), "test-code")
+            open_browser.assert_called_once_with("https://example.invalid/sign-in")
+
+    def test_loopback_handler_receives_code(self):
+        def fake_server(address, handler):
+            self.assertEqual(address, ("127.0.0.1", 1455))
+            server = Mock()
+            connection = Mock()
+            connection.makefile.return_value = io.BytesIO(
+                b"GET /auth/callback?code=local-code&state=expected HTTP/1.1\r\n"
+                b"Host: localhost:1455\r\n\r\n"
+            )
+
+            def handle_request():
+                handler(connection, ("127.0.0.1", 1234), server)
+                self.assertIn(b"200 OK", connection.sendall.call_args_list[0].args[0])
+
+            server.handle_request.side_effect = handle_request
+            return server
+
+        with (
+            patch.object(oauth, "HTTPServer", side_effect=fake_server),
+            patch.object(oauth.webbrowser, "open"),
+            patch("builtins.input") as manual,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(oauth.receive_code(oauth.AUTHORIZE_URL, "expected"), "local-code")
+        manual.assert_not_called()
+        self.assertNotIn("local-code", stderr.getvalue())
+
+    def test_login_exchanges_code_and_writes_private_credentials(self):
+        id_token = jwt(**{"https://api.openai.com/auth": {"chatgpt_account_id": "acct"}})
+        token_reply = {"access_token": "access", "refresh_token": "refresh", "id_token": id_token, "expires_in": 3600}
+        with (
+            patch.object(oauth, "receive_code", return_value="authorization-code") as receive,
+            patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(token_reply).encode())) as post,
+            patch.object(oauth.time, "time", return_value=1000),
+        ):
+            code, _, stderr = invoke("--login", "--prompt-file", "missing.md")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(str(self.hollow_auth), stderr)
+        self.assertEqual(storage.read_json(self.hollow_auth), {
+            "access_token": "access", "refresh_token": "refresh", "id_token": id_token,
+            "account_id": "acct", "expires_at": 4600,
+        })
+        if os.name == "posix":
+            self.assertEqual(self.hollow_auth.stat().st_mode & 0o777, 0o600)
+        request = post.call_args.args[0]
+        self.assertEqual(request.full_url, oauth.TOKEN_URL)
+        self.assertEqual(request.get_header("Content-type"), "application/x-www-form-urlencoded")
+        params = dict(urllib.parse.parse_qsl(request.data.decode()))
+        self.assertEqual(params["grant_type"], "authorization_code")
+        self.assertEqual(params["code"], "authorization-code")
+        self.assertEqual(params["client_id"], oauth.CLIENT_ID)
+        self.assertEqual(params["redirect_uri"], oauth.REDIRECT_URI)
+        self.assertRegex(params["code_verifier"], r"^[\w-]{43,128}$")
+        url, state = receive.call_args.args
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        self.assertEqual(query["state"], state)
+        self.assertEqual(query["code_challenge"], oauth.pkce_challenge(params["code_verifier"]))
+
+    def test_jwt_account_and_both_credential_locations(self):
+        self.assertIsNone(oauth.load_credentials())
+        self.assertIsNone(oauth.account_id_from_jwt("invalid"))
+        self.assertIsNone(oauth.account_id_from_jwt(jwt(**{"https://api.openai.com/auth": True})))
+        token = jwt(**{"https://api.openai.com/auth": {"chatgpt_account_id": "decoded"}})
+        self.assertEqual(oauth.account_id_from_jwt(token), "decoded")
+        storage.write_json(self.codex_auth, {"OPENAI_API_KEY": "ignored", "tokens": None})
+        self.assertIsNone(oauth.load_credentials())
+        storage.write_json(self.codex_auth, {"tokens": {"access_token": token, "refresh_token": "codex"}})
+        creds = oauth.load_credentials()
+        self.assertEqual(creds.path, self.codex_auth)
+        self.assertEqual(creds.account_id, "decoded")
+        storage.write_json(self.hollow_auth, {"access_token": "hollow", "id_token": token, "account_id": "saved"})
+        creds = oauth.load_credentials()
+        self.assertEqual(creds.path, self.hollow_auth)
+        self.assertEqual(creds.account_id, "saved")
+
+    def test_auto_and_explicit_auth_selection(self):
+        self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
+        code, _, stderr = invoke("--auth", "oauth", "hello")
+        self.assertEqual(code, 1)
+        self.assertIn("--login", stderr)
+        storage.write_json(self.hollow_auth, {"access_token": "access"})
+        self.assertEqual(hollow.select_credentials(hollow.parse_args([])).path, self.hollow_auth)
+        self.assertIsNone(hollow.select_credentials(hollow.parse_args(["--auth", "api-key"])))
+        self.assertIsNone(hollow.select_credentials(hollow.parse_args(["--base-url", "http://example.invalid"])))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "key"}):
+            self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
+            self.assertEqual(hollow.select_credentials(hollow.parse_args(["--auth", "oauth"])).path, self.hollow_auth)
+        with patch.dict(os.environ, {"OPENAI_BASE_URL": "http://example.invalid"}):
+            self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
+
+    def test_model_priorities(self):
+        self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "gpt-5.3-codex")
+        self.assertEqual(hollow.session_model(hollow.parse_args([]), "api-key"), hollow.DEFAULT_MODEL)
+        with patch.dict(os.environ, {"OPENAI_MODEL": "chat-model", "OPENAI_OAUTH_MODEL": "oauth-model"}):
+            self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "oauth-model")
+            self.assertEqual(hollow.session_model(hollow.parse_args([]), "api-key"), "chat-model")
+            with patch.dict(os.environ, {"HOLLOW_MODEL": "both-models"}):
+                self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "both-models")
+                self.assertEqual(hollow.session_model(hollow.parse_args(["-m", "explicit"]), "oauth"), "explicit")
+
+    def test_refresh_expired_hollow_tokens(self):
+        storage.write_json(self.hollow_auth, {
+            "access_token": "expired", "refresh_token": "refresh", "id_token": "id", "expires_at": 100,
+        })
+        creds = oauth.load_credentials()
+        with (
+            patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(b'{"access_token":"new","expires_in":50}')) as post,
+            patch.object(oauth.time, "time", return_value=100),
+        ):
+            creds.refresh()
+            creds.refresh()
+        post.assert_called_once()
+        request = post.call_args.args[0]
+        self.assertEqual(request.full_url, oauth.TOKEN_URL)
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(json.loads(request.data), {
+            "grant_type": "refresh_token", "client_id": oauth.CLIENT_ID, "refresh_token": "refresh",
+        })
+        self.assertEqual(storage.read_json(self.hollow_auth), {
+            "access_token": "new", "refresh_token": "refresh", "id_token": "id", "account_id": None, "expires_at": 150,
+        })
+
+    def test_refresh_codex_jwt_preserves_file_structure(self):
+        storage.write_json(self.codex_auth, {
+            "auth_mode": "chatgpt", "last_refresh": "old", "extra": "keep",
+            "tokens": {"access_token": jwt(exp=100), "refresh_token": "refresh", "account_id": "account", "extra": "keep"},
+        })
+        creds = oauth.load_credentials()
+        stale = oauth.load_credentials()
+        new_access = jwt(exp=500)
+        with (
+            patch.object(oauth, "token_request", return_value={"access_token": new_access, "refresh_token": "rotated"}) as refresh,
+            patch.object(oauth.time, "time", return_value=101),
+        ):
+            creds.refresh()
+            stale.refresh()
+        refresh.assert_called_once_with("refresh_token", refresh_token="refresh")
+        self.assertEqual(stale.tokens["access_token"], new_access)
+        self.assertFalse(self.hollow_auth.exists())
+        saved = storage.read_json(self.codex_auth)
+        self.assertEqual(saved["auth_mode"], "chatgpt")
+        self.assertEqual(saved["extra"], "keep")
+        self.assertNotEqual(saved["last_refresh"], "old")
+        self.assertEqual(saved["tokens"]["extra"], "keep")
+        self.assertEqual(saved["tokens"]["account_id"], "account")
+        self.assertEqual(saved["tokens"]["refresh_token"], "rotated")
+        self.assertEqual(saved["tokens"]["expires_at"], 500)
+
+    def test_responses_payload_uses_instructions_and_flat_tools(self):
+        payload = oauth.responses_payload([
+            {"role": "system", "content": "Be concise"}, {"role": "user", "content": "hello"},
+        ], "oauth-model", hollow.TOOLS)
+        self.assertEqual(payload["model"], "oauth-model")
+        self.assertEqual(payload["instructions"], "Be concise")
+        self.assertFalse(payload["store"])
+        self.assertTrue(payload["stream"])
+        self.assertEqual(payload["include"], ["reasoning.encrypted_content"])
+        self.assertEqual(payload["input"], [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+        ])
+        self.assertEqual(payload["tools"], [{"type": "function", "strict": False, **hollow.TOOLS[0]["function"]}])
+        self.assertTrue(oauth.responses_payload([], "oauth-model", [])["instructions"].strip())
+
+    def test_oauth_turn_uses_sse_and_round_trips_function_call(self):
+        storage.write_json(self.hollow_auth, {"access_token": "access", "account_id": "acct"})
+        directory = self.home / "sessions"
+        text = {"type": "message", "content": [{"type": "output_text", "text": "Checking."}]}
+        function = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "bash", "arguments": '{"command":"echo 42"}'}
+        reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque"}
+        first = sse(
+            {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+            {"type": "response.output_text.delta", "output_index": 1, "delta": "Check"},
+            {"type": "response.output_text.delta", "output_index": 1, "delta": "ing."},
+            {"type": "response.output_item.done", "output_index": 2, "item": function},
+            {"type": "response.completed", "response": {"output": [reasoning, text, function]}},
+        )
+        second = sse(
+            {"type": "response.output_text.delta", "delta": "The answer is "},
+            {"type": "response.output_text.delta", "delta": "42."},
+            {"type": "response.completed"},
+        )
+        with (
+            patch.object(oauth.urllib.request, "urlopen", side_effect=[first, second]) as post,
+            patch.object(hollow, "execute_tool", return_value="42\n[exit_code=0]") as run_tool,
+        ):
+            code, stdout, stderr = invoke("--sessions-dir", str(directory), "--system", "", "find answer")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout, "Checking.\nThe answer is 42.\n")
+        run_tool.assert_called_once_with("bash", function["arguments"], timeout=30, confirm=False)
+        first_request, second_request = (call.args[0] for call in post.call_args_list)
+        self.assertEqual(first_request.full_url, oauth.RESPONSES_URL)
+        self.assertEqual({key.lower(): value for key, value in first_request.header_items()}, {
+            "authorization": "Bearer access", "chatgpt-account-id": "acct", "content-type": "application/json",
+            "accept": "text/event-stream", "originator": "hollow",
+        })
+        payload = json.loads(second_request.data)
+        self.assertEqual(payload["model"], oauth.DEFAULT_MODEL)
+        self.assertTrue(payload["instructions"])
+        self.assertEqual(payload["input"][1], reasoning)
+        self.assertEqual(payload["input"][2]["content"][0]["text"], "Checking.")
+        self.assertEqual(payload["input"][3:5], [
+            {key: value for key, value in function.items() if key != "id"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "42\n[exit_code=0]"},
+        ])
+        session = storage.load_session(directory)
+        self.assertEqual(session["auth_mode"], "oauth")
+        self.assertEqual(session["messages"][1]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(session["messages"][1]["reasoning_items"], [reasoning])
+        self.assertEqual(session["messages"][-1]["content"], "The answer is 42.")
+
+    def test_sse_multiline_event_and_interrupted_stream(self):
+        stream = io.BytesIO(b': heartbeat\nevent: response.output_text.delta\ndata: {"type": "response.output_text.delta",\ndata: "delta": "hello"}\n\ndata: [DONE]\n\n')
+        self.assertEqual(oauth.parse_responses_stream(stream), {"role": "assistant", "content": "hello"})
+        with self.assertRaisesRegex(RuntimeError, "before completion"):
+            oauth.parse_responses_stream(sse({"type": "response.output_text.delta", "delta": "partial"}))
+        with self.assertRaisesRegex(RuntimeError, "response.failed"):
+            oauth.parse_responses_stream(sse({"type": "response.failed"}))
+
+    def test_responses_401_refreshes_and_retries_once(self):
+        storage.write_json(self.hollow_auth, {"access_token": "old", "refresh_token": "refresh"})
+        credentials = oauth.load_credentials()
+        denied = urllib.error.HTTPError(oauth.RESPONSES_URL, 401, "unauthorized", {}, io.BytesIO())
+        with (
+            patch.object(oauth, "token_request", return_value={"access_token": "new"}) as refresh,
+            patch.object(oauth.urllib.request, "urlopen", side_effect=[denied, sse({"type": "response.completed"})]) as post,
+        ):
+            oauth.call_responses([], credentials=credentials, model="oauth-model", tools=[])
+        refresh.assert_called_once_with("refresh_token", refresh_token="refresh")
+        old, new = (call.args[0] for call in post.call_args_list)
+        self.assertEqual(old.get_header("Authorization"), "Bearer old")
+        self.assertEqual(new.get_header("Authorization"), "Bearer new")
+        self.assertNotIn("chatgpt-account-id", {name.lower() for name, _ in new.header_items()})
+
+    def test_default_oauth_model_reads_codex_config(self):
+        self.assertEqual(oauth.default_model(), oauth.DEFAULT_MODEL)
+        config = self.home / ".codex" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('model = "codex-custom"\n', encoding="utf-8")
+        self.assertEqual(oauth.default_model(), "codex-custom")
+
+
+if __name__ == "__main__":
+    unittest.main()
