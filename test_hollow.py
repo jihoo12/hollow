@@ -324,39 +324,77 @@ class TestOAuth(unittest.TestCase):
         verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         self.assertEqual(oauth.pkce_challenge(verifier), challenge)
-        url = urllib.parse.urlsplit(oauth.authorization_url(verifier, "expected-state"))
+        url = urllib.parse.urlsplit(oauth.authorization_url(
+            verifier,
+            "expected-state",
+            "expected-nonce",
+            redirect_uri="http://127.0.0.1:43210/auth/callback",
+        ))
         self.assertEqual(f"{url.scheme}://{url.netloc}{url.path}", oauth.AUTHORIZE_URL)
         self.assertEqual(dict(urllib.parse.parse_qsl(url.query)), {
-            "response_type": "code", "client_id": oauth.CLIENT_ID, "redirect_uri": oauth.REDIRECT_URI,
-            "code_challenge": challenge, "code_challenge_method": "S256", "state": "expected-state",
-            "scope": "openid profile email offline_access", "originator": "hollow",
-            "id_token_add_organizations": "true", "codex_cli_simplified_flow": "true",
+            "client_id": oauth.DYNAMIC_CLIENT_ID,
+            "response_type": "code",
+            "redirect_uri": "http://127.0.0.1:43210/auth/callback",
+            "scope": oauth.SCOPES,
+            "resource": oauth.RESOURCE,
+            "state": "expected-state",
+            "nonce": "expected-nonce",
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
+            "agent_name_hint": oauth.APP_NAME,
         })
+        reauth = urllib.parse.urlsplit(oauth.authorization_url(
+            verifier,
+            "expected-state",
+            "expected-nonce",
+            redirect_uri="http://127.0.0.1:43210/auth/callback",
+            client_id="oaiapp_existing",
+            login_hint="user@example.com",
+        ))
+        reauth_query = dict(urllib.parse.parse_qsl(reauth.query))
+        self.assertEqual(reauth_query["client_id"], "oaiapp_existing")
+        self.assertEqual(reauth_query["login_hint"], "user@example.com")
+        self.assertNotIn("agent_name_hint", reauth_query)
+        self.assertNotIn("ext_agent_host_id", reauth_query)
 
-    def test_callback_state_and_manual_fallback(self):
-        callback = oauth.REDIRECT_URI + "?code=test-code&state=expected"
-        self.assertEqual(oauth.callback_code(callback, "expected"), "test-code")
+    def test_callback_validation_and_manual_fallback(self):
+        redirect_uri = "http://127.0.0.1:1455/auth/callback"
+        callback = redirect_uri + "?code=test-code&state=expected&client_id=oaiapp_123"
+        self.assertEqual(
+            oauth.parse_callback(callback, "expected", redirect_uri=redirect_uri),
+            ("test-code", "oaiapp_123"),
+        )
         with self.assertRaisesRegex(ValueError, "state"):
-            oauth.callback_code(callback, "different")
+            oauth.parse_callback(callback, "different", redirect_uri=redirect_uri)
         with self.assertRaisesRegex(ValueError, "callback URL"):
-            oauth.callback_code(callback.replace("localhost", "example.invalid"), "expected")
-        for pasted in (callback, "test-code"):
-            with (
-                patch.object(oauth, "HTTPServer", side_effect=OSError("port is busy")),
-                patch.object(oauth.webbrowser, "open") as open_browser,
-                patch("builtins.input", return_value=pasted), redirect_stderr(io.StringIO()),
-            ):
-                self.assertEqual(oauth.receive_code("https://example.invalid/sign-in", "expected"), "test-code")
-            open_browser.assert_called_once_with("https://example.invalid/sign-in")
+            oauth.parse_callback(callback.replace("127.0.0.1", "example.invalid"), "expected", redirect_uri=redirect_uri)
+        with self.assertRaisesRegex(ValueError, "client_id"):
+            oauth.parse_callback(redirect_uri + "?code=test-code&state=expected", "expected", redirect_uri=redirect_uri)
+        with self.assertRaisesRegex(ValueError, "client_id"):
+            oauth.parse_callback(
+                redirect_uri + "?code=test-code&state=expected&client_id=dynamic_agent_client",
+                "expected",
+                redirect_uri=redirect_uri,
+            )
+        with (
+            patch.object(oauth, "HTTPServer", side_effect=OSError("port is busy")),
+            patch.object(oauth.webbrowser, "open") as open_browser,
+            patch("builtins.input", return_value=callback),
+            redirect_stderr(io.StringIO()),
+        ):
+            result = oauth.receive_callback(lambda uri: f"https://example.invalid/sign-in?r={uri}", "expected")
+        self.assertEqual(result, ("test-code", "oaiapp_123", redirect_uri))
+        open_browser.assert_called_once()
 
-    def test_loopback_handler_receives_code(self):
+    def test_loopback_handler_receives_code_and_client_id(self):
         def fake_server(address, handler):
-            self.assertEqual(address, ("127.0.0.1", 1455))
+            self.assertEqual(address, ("127.0.0.1", 0))
             server = Mock()
+            server.server_port = 54321
             connection = Mock()
             connection.makefile.return_value = io.BytesIO(
-                b"GET /auth/callback?code=local-code&state=expected HTTP/1.1\r\n"
-                b"Host: localhost:1455\r\n\r\n"
+                b"GET /auth/callback?code=local-code&state=expected&client_id=oaiapp_local HTTP/1.1\r\n"
+                b"Host: 127.0.0.1:54321\r\n\r\n"
             )
 
             def handle_request():
@@ -372,64 +410,102 @@ class TestOAuth(unittest.TestCase):
             patch("builtins.input") as manual,
             redirect_stderr(io.StringIO()) as stderr,
         ):
-            self.assertEqual(oauth.receive_code(oauth.AUTHORIZE_URL, "expected"), "local-code")
+            result = oauth.receive_callback(lambda uri: f"https://example.invalid?r={uri}", "expected")
+        self.assertEqual(result, ("local-code", "oaiapp_local", "http://127.0.0.1:54321/auth/callback"))
         manual.assert_not_called()
         self.assertNotIn("local-code", stderr.getvalue())
 
     def test_login_exchanges_code_and_writes_private_credentials(self):
-        id_token = jwt(**{"https://api.openai.com/auth": {"chatgpt_account_id": "acct"}})
-        token_reply = {"access_token": "access", "refresh_token": "refresh", "id_token": id_token, "expires_in": 3600}
+        captured: dict[str, str] = {}
+
+        def fake_receive(build_url, state, *, port=0, expected_client_id=None):
+            redirect_uri = "http://127.0.0.1:41234/auth/callback"
+            captured["url"] = build_url(redirect_uri)
+            captured["state"] = state
+            return "authorization-code", "oaiapp_issued", redirect_uri
+
+        def fake_urlopen(request, timeout=45):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(captured["url"]).query))
+            id_token = jwt(
+                iss=oauth.ISSUER,
+                aud="oaiapp_issued",
+                sub="user-sub-1",
+                nonce=query["nonce"],
+                email="user@example.com",
+                name="Jihoo",
+            )
+            token_reply = {
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "id_token": id_token,
+                "scope": oauth.SCOPES,
+                "expires_in": 3600,
+            }
+            captured["token_request_url"] = request.full_url
+            captured["token_request_ct"] = request.get_header("Content-type")
+            captured["token_request_body"] = request.data.decode()
+            return io.BytesIO(json.dumps(token_reply).encode())
+
         with (
-            patch.object(oauth, "receive_code", return_value="authorization-code") as receive,
-            patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(token_reply).encode())) as post,
+            patch.object(oauth, "receive_callback", side_effect=fake_receive),
+            patch.object(oauth.urllib.request, "urlopen", side_effect=fake_urlopen),
             patch.object(oauth.time, "time", return_value=1000),
         ):
             code, _, stderr = invoke("--login", "--prompt-file", "missing.md")
         self.assertEqual(code, 0, stderr)
         self.assertIn(str(self.hollow_auth), stderr)
-        self.assertEqual(storage.read_json(self.hollow_auth), {
-            "access_token": "access", "refresh_token": "refresh", "id_token": id_token,
-            "account_id": "acct", "expires_at": 4600,
-        })
+        saved = storage.read_json(self.hollow_auth)
+        self.assertEqual(saved["client_id"], "oaiapp_issued")
+        self.assertEqual(saved["access_token"], "access")
+        self.assertEqual(saved["refresh_token"], "refresh")
+        self.assertEqual(saved["subject"], "user-sub-1")
+        self.assertEqual(saved["email"], "user@example.com")
+        self.assertEqual(saved["expires_at"], 4600)
+        self.assertTrue(saved["host_id"])
         if os.name == "posix":
             self.assertEqual(self.hollow_auth.stat().st_mode & 0o777, 0o600)
-        request = post.call_args.args[0]
-        self.assertEqual(request.full_url, oauth.TOKEN_URL)
-        self.assertEqual(request.get_header("Content-type"), "application/x-www-form-urlencoded")
-        params = dict(urllib.parse.parse_qsl(request.data.decode()))
+        self.assertEqual(captured["token_request_url"], oauth.TOKEN_URL)
+        self.assertEqual(captured["token_request_ct"], "application/x-www-form-urlencoded")
+        params = dict(urllib.parse.parse_qsl(captured["token_request_body"]))
         self.assertEqual(params["grant_type"], "authorization_code")
         self.assertEqual(params["code"], "authorization-code")
-        self.assertEqual(params["client_id"], oauth.CLIENT_ID)
-        self.assertEqual(params["redirect_uri"], oauth.REDIRECT_URI)
+        self.assertEqual(params["client_id"], "oaiapp_issued")
+        self.assertEqual(params["redirect_uri"], "http://127.0.0.1:41234/auth/callback")
+        self.assertEqual(params["resource"], oauth.RESOURCE)
         self.assertRegex(params["code_verifier"], r"^[\w-]{43,128}$")
-        url, state = receive.call_args.args
-        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-        self.assertEqual(query["state"], state)
-        self.assertEqual(query["code_challenge"], oauth.pkce_challenge(params["code_verifier"]))
+        auth_query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(captured["url"]).query))
+        self.assertEqual(auth_query["state"], captured["state"])
+        self.assertEqual(auth_query["client_id"], oauth.DYNAMIC_CLIENT_ID)
+        self.assertEqual(auth_query["agent_name_hint"], oauth.APP_NAME)
+        self.assertEqual(auth_query["code_challenge"], oauth.pkce_challenge(params["code_verifier"]))
 
-    def test_jwt_account_and_both_credential_locations(self):
+    def test_login_requires_direct_usage_scope(self):
+        token_reply = {"access_token": "access", "scope": "openid profile email", "expires_in": 3600}
+        with (
+            patch.object(oauth, "receive_callback", return_value=("code", "oaiapp_issued", "http://127.0.0.1:41234/auth/callback")),
+            patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(token_reply).encode())),
+        ):
+            with self.assertRaisesRegex(RuntimeError, oauth.DIRECT_USAGE_SCOPE):
+                oauth.login()
+        # Registration client_id is persisted even if token exchange rejects missing scope.
+        self.assertEqual(storage.read_json(self.hollow_auth)["client_id"], "oaiapp_issued")
+
+    def test_does_not_read_codex_credentials(self):
         self.assertIsNone(oauth.load_credentials())
-        self.assertIsNone(oauth.account_id_from_jwt("invalid"))
-        self.assertIsNone(oauth.account_id_from_jwt(jwt(**{"https://api.openai.com/auth": True})))
-        token = jwt(**{"https://api.openai.com/auth": {"chatgpt_account_id": "decoded"}})
-        self.assertEqual(oauth.account_id_from_jwt(token), "decoded")
-        storage.write_json(self.codex_auth, {"OPENAI_API_KEY": "ignored", "tokens": None})
+        storage.write_json(self.codex_auth, {"tokens": {"access_token": "codex-token", "refresh_token": "codex"}})
         self.assertIsNone(oauth.load_credentials())
-        storage.write_json(self.codex_auth, {"tokens": {"access_token": token, "refresh_token": "codex"}})
+        storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "hollow-token"})
         creds = oauth.load_credentials()
-        self.assertEqual(creds.path, self.codex_auth)
-        self.assertEqual(creds.account_id, "decoded")
-        storage.write_json(self.hollow_auth, {"access_token": "hollow", "id_token": token, "account_id": "saved"})
-        creds = oauth.load_credentials()
+        self.assertIsNotNone(creds)
         self.assertEqual(creds.path, self.hollow_auth)
-        self.assertEqual(creds.account_id, "saved")
+        self.assertEqual(creds.client_id, "oaiapp_1")
 
     def test_auto_and_explicit_auth_selection(self):
         self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
         code, _, stderr = invoke("--auth", "oauth", "hello")
         self.assertEqual(code, 1)
         self.assertIn("--login", stderr)
-        storage.write_json(self.hollow_auth, {"access_token": "access"})
+        storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access"})
         self.assertEqual(hollow.select_credentials(hollow.parse_args([])).path, self.hollow_auth)
         self.assertIsNone(hollow.select_credentials(hollow.parse_args(["--auth", "api-key"])))
         self.assertIsNone(hollow.select_credentials(hollow.parse_args(["--base-url", "http://example.invalid"])))
@@ -440,7 +516,7 @@ class TestOAuth(unittest.TestCase):
             self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
 
     def test_model_priorities(self):
-        self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "gpt-5.3-codex")
+        self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), oauth.DEFAULT_MODEL)
         self.assertEqual(hollow.session_model(hollow.parse_args([]), "api-key"), hollow.DEFAULT_MODEL)
         with patch.dict(os.environ, {"OPENAI_MODEL": "chat-model", "OPENAI_OAUTH_MODEL": "oauth-model"}):
             self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "oauth-model")
@@ -451,11 +527,17 @@ class TestOAuth(unittest.TestCase):
 
     def test_refresh_expired_hollow_tokens(self):
         storage.write_json(self.hollow_auth, {
-            "access_token": "expired", "refresh_token": "refresh", "id_token": "id", "expires_at": 100,
+            "client_id": "oaiapp_1",
+            "subject": "user-sub-1",
+            "access_token": "expired",
+            "refresh_token": "refresh",
+            "scope": oauth.SCOPES,
+            "expires_at": 100,
         })
         creds = oauth.load_credentials()
+        reply = json.dumps({"access_token": "new", "refresh_token": "rotated", "expires_in": 3600}).encode()
         with (
-            patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(b'{"access_token":"new","expires_in":50}')) as post,
+            patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(reply)) as post,
             patch.object(oauth.time, "time", return_value=100),
         ):
             creds.refresh()
@@ -463,39 +545,50 @@ class TestOAuth(unittest.TestCase):
         post.assert_called_once()
         request = post.call_args.args[0]
         self.assertEqual(request.full_url, oauth.TOKEN_URL)
-        self.assertEqual(request.get_header("Content-type"), "application/json")
-        self.assertEqual(json.loads(request.data), {
-            "grant_type": "refresh_token", "client_id": oauth.CLIENT_ID, "refresh_token": "refresh",
+        self.assertEqual(request.get_header("Content-type"), "application/x-www-form-urlencoded")
+        self.assertEqual(dict(urllib.parse.parse_qsl(request.data.decode())), {
+            "grant_type": "refresh_token",
+            "client_id": "oaiapp_1",
+            "refresh_token": "refresh",
+            "resource": oauth.RESOURCE,
         })
-        self.assertEqual(storage.read_json(self.hollow_auth), {
-            "access_token": "new", "refresh_token": "refresh", "id_token": "id", "account_id": None, "expires_at": 150,
+        saved = storage.read_json(self.hollow_auth)
+        self.assertEqual(saved["access_token"], "new")
+        self.assertEqual(saved["refresh_token"], "rotated")
+        self.assertEqual(saved["expires_at"], 3700)
+
+    def test_logout_revokes_and_removes_credentials(self):
+        storage.write_json(self.hollow_auth, {
+            "client_id": "oaiapp_1",
+            "access_token": "access",
+            "refresh_token": "refresh",
+        })
+        with patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(b"")) as post:
+            code, _, stderr = invoke("--logout")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("logged out", stderr)
+        self.assertFalse(self.hollow_auth.exists())
+        request = post.call_args.args[0]
+        self.assertEqual(request.full_url, oauth.REVOKE_URL)
+        self.assertEqual(dict(urllib.parse.parse_qsl(request.data.decode())), {
+            "token": "refresh",
+            "token_type_hint": "refresh_token",
+            "client_id": "oaiapp_1",
         })
 
-    def test_refresh_codex_jwt_preserves_file_structure(self):
-        storage.write_json(self.codex_auth, {
-            "auth_mode": "chatgpt", "last_refresh": "old", "extra": "keep",
-            "tokens": {"access_token": jwt(exp=100), "refresh_token": "refresh", "account_id": "account", "extra": "keep"},
-        })
-        creds = oauth.load_credentials()
-        stale = oauth.load_credentials()
-        new_access = jwt(exp=500)
-        with (
-            patch.object(oauth, "token_request", return_value={"access_token": new_access, "refresh_token": "rotated"}) as refresh,
-            patch.object(oauth.time, "time", return_value=101),
-        ):
-            creds.refresh()
-            stale.refresh()
-        refresh.assert_called_once_with("refresh_token", refresh_token="refresh")
-        self.assertEqual(stale.tokens["access_token"], new_access)
-        self.assertFalse(self.hollow_auth.exists())
-        saved = storage.read_json(self.codex_auth)
-        self.assertEqual(saved["auth_mode"], "chatgpt")
-        self.assertEqual(saved["extra"], "keep")
-        self.assertNotEqual(saved["last_refresh"], "old")
-        self.assertEqual(saved["tokens"]["extra"], "keep")
-        self.assertEqual(saved["tokens"]["account_id"], "account")
-        self.assertEqual(saved["tokens"]["refresh_token"], "rotated")
-        self.assertEqual(saved["tokens"]["expires_at"], 500)
+    def test_list_models_cli(self):
+        storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access", "expires_at": 9999999999})
+        reply = json.dumps({
+            "models": [
+                {"slug": "gpt-5.6-sol", "display_name": "GPT-5.6", "visibility": "list"},
+                {"slug": "hidden-model", "display_name": "Hidden", "visibility": "hide"},
+            ]
+        }).encode()
+        with patch.object(oauth.urllib.request, "urlopen", return_value=io.BytesIO(reply)) as get:
+            code, stdout, stderr = invoke("--models")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout, "gpt-5.6-sol\tGPT-5.6\n")
+        self.assertEqual(get.call_args.args[0].full_url, oauth.MODELS_URL)
 
     def test_responses_payload_uses_instructions_and_flat_tools(self):
         payload = oauth.responses_payload([
@@ -505,15 +598,14 @@ class TestOAuth(unittest.TestCase):
         self.assertEqual(payload["instructions"], "Be concise")
         self.assertFalse(payload["store"])
         self.assertTrue(payload["stream"])
-        self.assertEqual(payload["include"], ["reasoning.encrypted_content"])
         self.assertEqual(payload["input"], [
             {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
         ])
         self.assertEqual(payload["tools"], [{"type": "function", "strict": False, **hollow.TOOLS[0]["function"]}])
-        self.assertTrue(oauth.responses_payload([], "oauth-model", [])["instructions"].strip())
+        self.assertNotIn("instructions", oauth.responses_payload([], "oauth-model", []))
 
     def test_oauth_turn_uses_sse_and_round_trips_function_call(self):
-        storage.write_json(self.hollow_auth, {"access_token": "access", "account_id": "acct"})
+        storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access", "expires_at": 9999999999})
         directory = self.home / "sessions"
         text = {"type": "message", "content": [{"type": "output_text", "text": "Checking."}]}
         function = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "bash", "arguments": '{"command":"echo 42"}'}
@@ -541,12 +633,13 @@ class TestOAuth(unittest.TestCase):
         first_request, second_request = (call.args[0] for call in post.call_args_list)
         self.assertEqual(first_request.full_url, oauth.RESPONSES_URL)
         self.assertEqual({key.lower(): value for key, value in first_request.header_items()}, {
-            "authorization": "Bearer access", "chatgpt-account-id": "acct", "content-type": "application/json",
-            "accept": "text/event-stream", "originator": "hollow",
+            "authorization": "Bearer access",
+            "content-type": "application/json",
+            "accept": "text/event-stream",
         })
         payload = json.loads(second_request.data)
         self.assertEqual(payload["model"], oauth.DEFAULT_MODEL)
-        self.assertTrue(payload["instructions"])
+        self.assertNotIn("instructions", payload)
         self.assertEqual(payload["input"][1], reasoning)
         self.assertEqual(payload["input"][2]["content"][0]["text"], "Checking.")
         self.assertEqual(payload["input"][3:5], [
@@ -568,26 +661,119 @@ class TestOAuth(unittest.TestCase):
             oauth.parse_responses_stream(sse({"type": "response.failed"}))
 
     def test_responses_401_refreshes_and_retries_once(self):
-        storage.write_json(self.hollow_auth, {"access_token": "old", "refresh_token": "refresh"})
+        storage.write_json(self.hollow_auth, {
+            "client_id": "oaiapp_1",
+            "access_token": "old",
+            "refresh_token": "refresh",
+            "scope": oauth.SCOPES,
+            "expires_at": 9999999999,
+        })
         credentials = oauth.load_credentials()
         denied = urllib.error.HTTPError(oauth.RESPONSES_URL, 401, "unauthorized", {}, io.BytesIO())
         with (
-            patch.object(oauth, "token_request", return_value={"access_token": "new"}) as refresh,
+            patch.object(oauth, "token_request", return_value={"access_token": "new", "expires_in": 3600}) as refresh,
             patch.object(oauth.urllib.request, "urlopen", side_effect=[denied, sse({"type": "response.completed"})]) as post,
         ):
             oauth.call_responses([], credentials=credentials, model="oauth-model", tools=[])
-        refresh.assert_called_once_with("refresh_token", refresh_token="refresh")
+        refresh.assert_called_once_with("refresh_token", client_id="oaiapp_1", refresh_token="refresh")
         old, new = (call.args[0] for call in post.call_args_list)
         self.assertEqual(old.get_header("Authorization"), "Bearer old")
         self.assertEqual(new.get_header("Authorization"), "Bearer new")
-        self.assertNotIn("chatgpt-account-id", {name.lower() for name, _ in new.header_items()})
 
-    def test_default_oauth_model_reads_codex_config(self):
-        self.assertEqual(oauth.default_model(), oauth.DEFAULT_MODEL)
-        config = self.home / ".codex" / "config.toml"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('model = "codex-custom"\n', encoding="utf-8")
-        self.assertEqual(oauth.default_model(), "codex-custom")
+    def test_effort_in_chat_and_responses_payloads(self):
+        reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"ok"}}]}')
+        with patch.object(hollow.urllib.request, "urlopen", return_value=reply) as post:
+            hollow.call_llm(
+                [{"role": "user", "content": "hi"}],
+                base_url=hollow.DEFAULT_BASE_URL,
+                api_key="key",
+                model="chat-model",
+                effort="high",
+            )
+        self.assertEqual(json.loads(post.call_args.args[0].data)["reasoning_effort"], "high")
+
+        payload = oauth.responses_payload([{"role": "user", "content": "hi"}], "oauth-model", [], effort="xhigh")
+        self.assertEqual(payload["reasoning"], {"effort": "xhigh"})
+        self.assertNotIn("reasoning", oauth.responses_payload([{"role": "user", "content": "hi"}], "oauth-model", []))
+
+    def test_repl_model_and_effort_commands_and_persistence(self):
+        directory = self.home / "sessions"
+        seen: list[tuple[str, str | None]] = []
+
+        def fake_call_llm(messages, *, base_url, api_key, model, tools=None, effort=None):
+            seen.append((model, effort))
+            return {"role": "assistant", "content": f"{model}:{effort}"}
+
+        inputs = [
+            "/model",
+            "/effort",
+            "/model custom-m1",
+            "/effort high",
+            "first turn",
+            "/effort invalid",
+            "/effort default",
+            "second turn",
+            "/quit",
+        ]
+        with (
+            patch.object(hollow, "call_llm", side_effect=fake_call_llm),
+            patch("builtins.input", side_effect=inputs),
+        ):
+            code, stdout, stderr = invoke("--sessions-dir", str(directory), "--auth", "api-key")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(f"model: {hollow.DEFAULT_MODEL}", stdout)
+        self.assertIn("effort: default", stdout)
+        self.assertIn("[model: custom-m1]", stderr)
+        self.assertIn("[effort: high]", stderr)
+        self.assertIn("Invalid effort", stderr)
+        self.assertIn("[effort: default]", stderr)
+        self.assertEqual(seen, [("custom-m1", "high"), ("custom-m1", None)])
+        saved = storage.load_session(directory)
+        self.assertEqual(saved["model"], "custom-m1")
+        self.assertNotIn("effort", saved)
+
+        # Save with --effort high and confirm resume preserves it automatically.
+        seen.clear()
+        with patch.object(hollow, "call_llm", side_effect=fake_call_llm):
+            code, _, stderr = invoke("--sessions-dir", str(directory), "--auth", "api-key", "--effort", "medium", "third")
+            self.assertEqual(code, 0, stderr)
+            code, _, stderr = invoke("--sessions-dir", str(directory), "--auth", "api-key", "-c", "fourth")
+            self.assertEqual(code, 0, stderr)
+        self.assertEqual(seen, [(hollow.DEFAULT_MODEL, "medium"), (hollow.DEFAULT_MODEL, "medium")])
+
+    def test_repl_model_lists_oauth_models(self):
+        storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access", "expires_at": 9999999999})
+        with (
+            patch.object(oauth, "list_models", return_value=[("gpt-5.6-sol", "GPT-5.6"), ("gpt-5.4", "GPT-5.4")]),
+            patch("builtins.input", side_effect=["/model", "/quit"]),
+        ):
+            code, stdout, stderr = invoke("--sessions-dir", str(self.home / "sessions"))
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("* gpt-5.6-sol\tGPT-5.6", stdout)
+        self.assertIn("  gpt-5.4\tGPT-5.4", stdout)
+
+    def test_repl_recovers_from_invalid_utf8_input_and_validates_effort(self):
+        self.assertEqual(hollow.normalize_effort("max"), "max")
+        with self.assertRaises(ValueError):
+            hollow.normalize_effort("minimal")
+        with self.assertRaises(ValueError):
+            hollow.normalize_effort("ultra")
+        bad_input = UnicodeDecodeError("utf-8", b"\xeb\x80", 1, 2, "invalid continuation byte")
+        with patch("builtins.input", side_effect=[bad_input, "/effort max", "/quit"]):
+            code, _, stderr = invoke("--sessions-dir", str(self.home / "sessions"), "--auth", "api-key")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("invalid input encoding", stderr)
+        self.assertIn("[effort: max]", stderr)
+
+    def test_repl_effort_shows_model_specific_oauth_levels(self):
+        storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access", "expires_at": 9999999999})
+        with (
+            patch.object(oauth, "supported_efforts", return_value=["low", "medium", "high", "xhigh", "max", "ultra"]),
+            patch("builtins.input", side_effect=["/effort", "/quit"]),
+        ):
+            code, stdout, stderr = invoke("--sessions-dir", str(self.home / "sessions"), "-m", "gpt-6.2-sol")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("effort: default  (choices: low, medium, high, xhigh, max, default)", stdout)
 
 
 if __name__ == "__main__":

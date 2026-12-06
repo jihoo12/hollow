@@ -74,7 +74,14 @@ def new_session(model: str, auth_mode: str, messages: list[dict]) -> dict[str, A
     }
 
 
-def save_session(directory: Path, session: dict, model: str, auth_mode: str, messages: list[dict]) -> None:
+def save_session(
+    directory: Path,
+    session: dict,
+    model: str,
+    auth_mode: str,
+    messages: list[dict],
+    effort: str | None = None,
+) -> None:
     path = directory / f"{session['id']}.json"
     with file_lock(path):
         try:
@@ -90,7 +97,12 @@ def save_session(directory: Path, session: dict, model: str, auth_mode: str, mes
             "updated_at": utc_now(),
             "messages": messages,
         }
+        if effort is None:
+            updated.pop("effort", None)
+        else:
+            updated["effort"] = effort
         write_json(path, updated)
+        session.clear()
         session.update(updated)
 
 
