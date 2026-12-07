@@ -22,6 +22,10 @@ SELF_NOTE = """\
 You can upgrade your own harness by editing this profile. Changes apply on your next step (config.json: next turn).
 - PROMPT.md: your instructions. config.json: {{"model": "...", "effort": "..."}}.
 - tools/<name>.py: a new tool. Define SPEC = {{"name", "description", "parameters"}} (JSON schema) and run(args: dict) -> str.
+Your context is yours to manage: nothing trims the conversation for you. With the context tool, list it and \
+cut large tool outputs or finished sub-tasks down to what still matters (set), or fold old stretches into a short \
+note (replace). Prune before the context grows large; keep facts, decisions and open threads you still need. \
+config.json "context_warn" (tokens, 0 = off) sets when the harness reminds you.
 Keep a profile general for its purpose. For task-specific setups, make a new profile \
 (cp -r {path} {root}/<name>) and ask the user to switch with /profile <name>. Edit the core only for changes every profile needs."""
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import traceback
@@ -15,6 +16,7 @@ from typing import Any, Callable
 Handler = Callable[[dict], Any]
 
 MAX_OUTPUT_CHARS = 20_000
+RESERVED_NAMES = {"bash", "context"}
 TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TOOLS = [
     {
@@ -38,32 +40,51 @@ TOOLS = [
 
 
 def truncate(text: str) -> str:
-    if len(text) > MAX_OUTPUT_CHARS:
-        return text[:MAX_OUTPUT_CHARS] + f"\n...[truncated {len(text) - MAX_OUTPUT_CHARS} chars]"
-    return text
+    """Keep the head and the tail: errors and summaries usually come last."""
+    if len(text) <= MAX_OUTPUT_CHARS:
+        return text
+    half = MAX_OUTPUT_CHARS // 2
+    return f"{text[:half]}\n...[truncated {len(text) - 2 * half} chars]...\n{text[-half:]}"
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """Kill the command and everything it started (its own process group)."""
+    try:
+        if os.name == "nt":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def run_bash(command: str, timeout: int = 30) -> str:
     shell_bin = "/bin/bash" if os.path.exists("/bin/bash") else None
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        executable=shell_bin,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=os.name != "nt",
+    )
+    note = ""
     try:
-        proc = subprocess.run(
-            command,
-            shell=True,
-            executable=shell_bin,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        out = proc.stdout + proc.stderr
+        raw, _ = proc.communicate(timeout=timeout)
         code = proc.returncode
-    except subprocess.TimeoutExpired as e:
-        stdout = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        stderr = e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-        out = stdout + stderr + f"\n[timed out after {timeout}s]"
-        code = 124
-
-    if len(out) > MAX_OUTPUT_CHARS:
-        out = out[:MAX_OUTPUT_CHARS] + f"\n...[truncated {len(out) - MAX_OUTPUT_CHARS} chars]"
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        try:
+            raw, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:  # a descendant escaped the group and holds the pipe
+            raw = b""
+        note, code = f"\n[timed out after {timeout}s]", 124
+    except BaseException:  # Ctrl+C: the command is in its own session, so stop it ourselves.
+        _kill(proc)
+        proc.wait()
+        raise
+    out = truncate(raw.decode("utf-8", errors="replace") + note)
     return f"{out}\n[exit_code={code}]".lstrip("\n")
 
 
@@ -120,7 +141,7 @@ def load_tools(profile: Path) -> tuple[list[dict[str, Any]], dict[str, Callable[
             name = spec.get("name")
             if not isinstance(name, str) or not TOOL_NAME.match(name):
                 raise ValueError(f"invalid tool name {name!r}")
-            if name == "bash" or name in handlers:
+            if name in RESERVED_NAMES or name in handlers:
                 raise ValueError(f"duplicate tool name {name!r}")
             if not callable(getattr(module, "run", None)):
                 raise TypeError("missing run(args) function")

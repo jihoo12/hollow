@@ -11,7 +11,7 @@ try:
 except ImportError:
     pass
 
-from . import oauth
+from . import context, oauth
 from .agent import build_initial_messages
 from .profiles import apply_system_prompt, create_profile, list_profiles, load_system_prompt, profile_dir, profile_name
 from .sessions import (
@@ -34,6 +34,7 @@ class Repl:
             "/resume": lambda argument: self.switch_session(argument),
             "/new": lambda _: self.switch_session(None),
             "/clear": self.clear,
+            "/context": lambda _: print(context.describe(self.session["messages"])),
         }
 
     def run(self) -> None:
@@ -46,7 +47,7 @@ class Repl:
         effort = session_effort(self.args, self.session) or "default"
         print(
             f"hollow ({model}, {self.auth_mode}, effort={effort}, profile={profile_name(self.args, self.session)})  "
-            "/model  /effort  /profile  /sessions  /resume [id]  /new  /clear  /quit",
+            "/model  /effort  /profile  /context  /sessions  /resume [id]  /new  /clear  /quit",
             file=sys.stderr,
         )
         while True:
@@ -69,6 +70,8 @@ class Repl:
                     run_session_turn(self.args, self.session, self.credentials, user_input)
                 else:
                     handler(argument.strip())
+            except KeyboardInterrupt:
+                print("\n[interrupted]", file=sys.stderr)
             except Exception as error:
                 print(f"[error] {error}", file=sys.stderr)
 

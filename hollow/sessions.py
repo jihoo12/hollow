@@ -50,6 +50,15 @@ def session_model(args: argparse.Namespace, auth_mode: str, session: dict | None
     return args.model or configured or os.environ.get(env_name) or saved_model or default
 
 
+def context_warn(args: argparse.Namespace, session: dict | None = None) -> int:
+    if args.context_warn is not None:
+        return args.context_warn
+    configured = profile_config(args, session).get("context_warn")
+    if isinstance(configured, int) and not isinstance(configured, bool):
+        return configured
+    return agent.DEFAULT_CONTEXT_WARN
+
+
 def activate_session(args: argparse.Namespace, auth_mode: str, resume: str | None) -> dict:
     if resume is None:
         session = new_session(session_model(args, auth_mode), auth_mode, [])
@@ -80,22 +89,29 @@ def run_session_turn(
     effort = session_effort(args, session)
     refresh = make_refresh(args, session)
     messages = session["messages"].copy()
-    agent.run_turn(
-        messages,
+    profile = profile_name(args, session)
+    try:
+        agent.run_turn(
+            messages,
         user_input,
-        base_url=args.base_url or llm.DEFAULT_BASE_URL,
-        api_key=args.api_key,
-        model=model,
-        max_steps=args.max_steps,
-        timeout=args.timeout,
-        confirm=args.confirm,
-        credentials=credentials,
-        effort=effort,
-        refresh=refresh,
-    )
-    save_session(
-        args.sessions_dir, session, model, auth_mode, messages, effort=effort, profile=profile_name(args, session),
-    )
+            base_url=args.base_url or llm.DEFAULT_BASE_URL,
+            api_key=args.api_key,
+            model=model,
+            max_steps=args.max_steps,
+            timeout=args.timeout,
+            confirm=args.confirm,
+            credentials=credentials,
+            effort=effort,
+            refresh=refresh,
+            context_warn=context_warn(args, session),
+        )
+    except BaseException as error:
+        if messages != session["messages"]:  # the model made progress: keep it
+            save_session(args.sessions_dir, session, model, auth_mode, messages, effort=effort, profile=profile)
+            reason = "interrupted" if isinstance(error, KeyboardInterrupt) else str(error) or type(error).__name__
+            print(f"[turn stopped ({reason}); progress saved. Say 'continue' to pick up.]", file=sys.stderr)
+        raise
+    save_session(args.sessions_dir, session, model, auth_mode, messages, effort=effort, profile=profile)
 
 
 def replace_messages(args: argparse.Namespace, session: dict, auth_mode: str, messages: list[dict]) -> None:

@@ -3,14 +3,15 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
-from hollow import agent, cli, llm, oauth, profiles, sessions, storage, tools
+from hollow import agent, cli, context, llm, oauth, profiles, sessions, storage, tools
 
 
 def jwt(**claims):
@@ -185,7 +186,7 @@ class TestPromptAndSessions(unittest.TestCase):
         )
         seen_tools = []
 
-        def fake(messages, *, base_url, api_key, model, tools=None, effort=None):
+        def fake(messages, *, base_url, api_key, model, tools=None, effort=None, **_):
             seen_tools.append([spec["function"]["name"] for spec in tools])
             step = len(seen_tools)
             if step == 1:
@@ -197,7 +198,7 @@ class TestPromptAndSessions(unittest.TestCase):
         with patch.object(llm, "call_llm", side_effect=fake):
             code, _, stderr = self.cli("build a tool")
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(seen_tools, [["bash"], ["bash", "echo"], ["bash", "echo"]])
+        self.assertEqual(seen_tools, [["bash", "context"], ["bash", "echo", "context"], ["bash", "echo", "context"]])
         saved = storage.load_session(self.directory)
         self.assertEqual(saved["profile"], "default")
         self.assertEqual(saved["messages"][-2]["content"], "echo:hi")
@@ -339,7 +340,6 @@ class TestPromptAndSessions(unittest.TestCase):
         with patch.object(llm, "call_llm", return_value={"content": "answer"}):
             self.assertEqual(self.cli("first turn")[0], 0)
         path = next(self.directory.glob("*.json"))
-        original = path.read_bytes()
         tool_call = {"id": "call_1", "function": {"name": "bash", "arguments": '{"command":"echo 42"}'}}
         with (
             patch.object(llm, "call_llm", side_effect=[{"tool_calls": [tool_call]}, RuntimeError("failed")]),
@@ -348,8 +348,11 @@ class TestPromptAndSessions(unittest.TestCase):
             code, _, stderr = self.cli("-c", "failed follow-up")
         run_tool.assert_called_once()
         self.assertEqual(code, 1)
-        self.assertIn("failed", stderr)
-        self.assertEqual(path.read_bytes(), original)
+        self.assertIn("progress saved", stderr)
+        messages = storage.load_session(self.directory)["messages"]
+        self.assertEqual([m["role"] for m in messages[-4:]], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(messages[-2]["content"], "42")
+        self.assertIn("turn stopped early: failed", messages[-1]["content"])
 
     def test_incomplete_first_turn_is_not_saved(self):
         code, _, stderr = self.cli("--max-steps", "0", "question")
@@ -405,7 +408,7 @@ class TestOAuth(unittest.TestCase):
         self.assertEqual(request.full_url, "http://example.invalid/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), "Bearer api-token")
         self.assertEqual(json.loads(request.data), {
-            "model": llm.DEFAULT_MODEL, "tools": tools.TOOLS,
+            "model": llm.DEFAULT_MODEL, "tools": [*tools.TOOLS, context.SPEC], "stream": True,
             "messages": [{"role": "user", "content": "hi"}],
         })
 
@@ -725,7 +728,8 @@ class TestOAuth(unittest.TestCase):
             code, stdout, stderr = invoke("--sessions-dir", str(directory), "--system", "", "find answer")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stdout, "Checking.\nThe answer is 42.\n")
-        run_tool.assert_called_once_with("bash", function["arguments"], timeout=30, confirm=False, handlers={})
+        run_tool.assert_called_once_with("bash", function["arguments"], timeout=30, confirm=False, handlers=ANY)
+        self.assertEqual(set(run_tool.call_args.kwargs["handlers"]), {"context"})
         first_request, second_request = (call.args[0] for call in post.call_args_list)
         self.assertEqual(first_request.full_url, oauth.RESPONSES_URL)
         self.assertEqual({key.lower(): value for key, value in first_request.header_items()}, {
@@ -796,7 +800,7 @@ class TestOAuth(unittest.TestCase):
         directory = self.home / "sessions"
         seen: list[tuple[str, str | None]] = []
 
-        def fake_call_llm(messages, *, base_url, api_key, model, tools=None, effort=None):
+        def fake_call_llm(messages, *, base_url, api_key, model, tools=None, effort=None, **_):
             seen.append((model, effort))
             return {"role": "assistant", "content": f"{model}:{effort}"}
 
@@ -874,3 +878,154 @@ class TestOAuth(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def tool_call(call_id, command="echo hi"):
+    return {"id": call_id, "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
+
+
+class TestRobustness(unittest.TestCase):
+    def test_run_bash_kills_background_children_and_closes_stdin(self):
+        start = time.monotonic()
+        out = tools.run_bash("sleep 30 & sleep 30", timeout=1)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIn("[exit_code=124]", out)
+        self.assertIn("got:[]", tools.run_bash('read -r x; echo "got:[$x]"'))
+
+    def test_truncation_keeps_head_and_tail(self):
+        out = tools.truncate("H" + "a" * 30000 + "T")
+        self.assertTrue(out.startswith("H") and out.endswith("T"))
+        self.assertIn("...[truncated", out)
+
+    def test_transient_http_errors_are_retried(self):
+        busy = urllib.error.HTTPError("u", 503, "busy", {}, io.BytesIO(b"busy"))
+        reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"ok"}}]}')
+        with (
+            patch.object(llm.urllib.request, "urlopen", side_effect=[busy, reply]) as post,
+            patch.object(llm.time, "sleep") as sleep,
+            redirect_stderr(io.StringIO()),
+        ):
+            msg = llm.call_llm([], base_url="http://x.invalid/v1", api_key="", model="m")
+        self.assertEqual(msg["content"], "ok")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_client_errors_are_not_retried(self):
+        bad = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b"bad request"))
+        with patch.object(llm.urllib.request, "urlopen", side_effect=[bad]) as post:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 400: bad request"):
+                llm.call_llm([], base_url="http://x.invalid/v1", api_key="", model="m")
+        self.assertEqual(post.call_count, 1)
+
+    def test_chat_stream_text_and_tool_call_deltas(self):
+        chunks = [
+            {"choices": [{"delta": {"content": "Hel"}}]},
+            {"choices": [{"delta": {"content": "lo"}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": '{"comm'}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'and":"ls"}'}}]}}]},
+        ]
+        stream = io.BytesIO(("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode())
+        shown = []
+        msg = llm.read_chat_response(stream, shown.append)
+        self.assertEqual(shown, ["Hel", "lo"])
+        self.assertEqual(msg["content"], "Hello")
+        self.assertEqual(msg["tool_calls"], [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}])
+
+    def test_responses_stream_calls_on_text_and_reports_usage(self):
+        shown = []
+        msg = oauth.parse_responses_stream(sse(
+            {"type": "response.output_text.delta", "delta": "a"},
+            {"type": "response.output_text.delta", "delta": "b"},
+            {"type": "response.completed", "response": {"usage": {"input_tokens": 1234}}},
+        ), shown.append)
+        self.assertEqual(shown, ["a", "b"])
+        self.assertEqual(msg["usage"], {"input_tokens": 1234})
+
+    def test_streamed_text_is_printed_once(self):
+        def fake(messages, *, on_text=None, **_):
+            on_text("streamed")
+            return {"content": "streamed"}
+
+        messages = []
+        with patch.object(llm, "call_llm", side_effect=fake), redirect_stdout(io.StringIO()) as out:
+            agent.run_turn(messages, "hi", base_url="", api_key="", model="m")
+        self.assertEqual(out.getvalue(), "streamed\n")
+
+    def test_interrupt_keeps_progress_and_answers_pending_calls(self):
+        responses = [{"tool_calls": [tool_call("a"), tool_call("b")]}]
+        messages = [{"role": "system", "content": "s"}]
+        with (
+            patch.object(llm, "call_llm", side_effect=responses),
+            patch.object(tools, "execute_tool", side_effect=["done", KeyboardInterrupt]),
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            agent.run_turn(messages, "go", base_url="", api_key="", model="m")
+        self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "tool", "tool", "assistant"])
+        self.assertEqual(messages[4], {"role": "tool", "tool_call_id": "b", "content": agent.INTERRUPTED_OUTPUT})
+        self.assertIn("interrupted by the user", messages[5]["content"])
+
+
+class TestContextTool(unittest.TestCase):
+    def conversation(self):
+        return [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "first task"},
+            {"role": "assistant", "content": None, "tool_calls": [tool_call("a", "cat big")]},
+            {"role": "tool", "tool_call_id": "a", "content": "x" * 5000},
+            {"role": "assistant", "content": "first done"},
+            {"role": "user", "content": "second task"},
+            {"role": "assistant", "content": None, "tool_calls": [tool_call("ctx")]},  # current step
+        ]
+
+    def test_list_and_show(self):
+        messages = self.conversation()
+        listing = context.apply(messages, {"action": "list"})
+        self.assertIn("7 messages", listing)
+        self.assertIn("5,000", listing)
+        self.assertIn('"content": "first task"', context.apply(messages, {"action": "show", "index": 1}))
+
+    def test_set_shrinks_a_tool_output(self):
+        messages = self.conversation()
+        result = context.apply(messages, {"action": "set", "index": 3, "content": "big file: 5000 x's"})
+        self.assertIn("5,000 ->", result)
+        self.assertEqual(messages[3], {"role": "tool", "tool_call_id": "a", "content": "big file: 5000 x's"})
+
+    def test_replace_folds_a_range_into_a_note(self):
+        messages = self.conversation()
+        context.apply(messages, {"action": "replace", "start": 1, "end": 4, "content": "Did the first task."})
+        self.assertEqual([m["role"] for m in messages], ["system", "user", "user", "assistant"])
+        self.assertTrue(messages[1]["content"].startswith(context.NOTE_PREFIX))
+        context.apply(messages, {"action": "replace", "start": 1, "end": 1})
+        self.assertEqual(messages[1]["content"], "second task")
+
+    def test_rejects_unsafe_edits(self):
+        handler = context.make_handler(self.conversation())
+        self.assertIn("splits a tool call", handler({"action": "replace", "start": 2, "end": 2}))
+        self.assertIn("not editable", handler({"action": "set", "index": 0, "content": "x"}))
+        self.assertIn("not editable", handler({"action": "set", "index": 6, "content": "x"}))
+        self.assertIn("unknown action", handler({"action": "nope"}))
+
+    def test_agent_runs_context_tool_against_live_messages(self):
+        responses = [
+            {"tool_calls": [tool_call("big", "seq 1 2000")]},
+            {"tool_calls": [{"id": "c", "function": {"name": "context", "arguments": json.dumps(
+                {"action": "set", "index": 3, "content": "numbers 1..2000"})}}]},
+            {"content": "ok"},
+        ]
+        messages = [{"role": "system", "content": "s"}]
+        with (
+            patch.object(llm, "call_llm", side_effect=responses),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            agent.run_turn(messages, "go", base_url="", api_key="", model="m")
+        self.assertEqual(messages[3]["content"], "numbers 1..2000")
+        self.assertIn("set message 3", messages[5]["content"])
+
+    def test_footer_warns_when_context_is_large(self):
+        messages = [{"role": "user", "content": "x" * 400}]
+        self.assertEqual(agent.context_footer(messages, None, 1000), "")
+        self.assertIn("~100 tokens", agent.context_footer(messages, None, 50))
+        self.assertIn("~5,000 tokens", agent.context_footer(messages, 5000, 1000))
+        self.assertEqual(agent.context_footer(messages, 5000, 0), "")

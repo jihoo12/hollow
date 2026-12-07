@@ -17,8 +17,9 @@ import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
+from .llm import Streamed, TextCallback, sse_data, with_retries
 from .storage import file_lock, read_json, utc_now, write_json
 
 ISSUER = "https://auth.openai.com"
@@ -569,21 +570,9 @@ def responses_payload(
     return payload
 
 
-def sse_data(lines: Iterable[bytes]) -> Iterator[str]:
-    data = []
-    for line in lines:
-        line = line.decode("utf-8").rstrip("\r\n")
-        if line.startswith("data:"):
-            data.append(line[5:].lstrip(" "))
-        elif not line and data:
-            yield "\n".join(data)
-            data.clear()
-    if data:
-        yield "\n".join(data)
-
-
-def parse_responses_stream(lines: Iterable[bytes]) -> dict[str, Any]:
+def parse_responses_stream(lines: Iterable[bytes], on_text: TextCallback | None = None) -> dict[str, Any]:
     items: dict[int, dict[str, Any]] = {}
+    usage: dict[str, Any] = {}
     text_deltas: dict[tuple[int, int], list[str]] = {}
     for data in sse_data(lines):
         if data == "[DONE]":
@@ -593,10 +582,14 @@ def parse_responses_stream(lines: Iterable[bytes]) -> dict[str, Any]:
         if kind == "response.output_text.delta":
             part = (event.get("output_index", 0), event.get("content_index", 0))
             text_deltas.setdefault(part, []).append(event["delta"])
+            if on_text:
+                on_text(event["delta"])
         elif kind == "response.output_item.done":
             items[event.get("output_index", len(items))] = event["item"]
         elif kind == "response.completed":
-            items.update(enumerate(event.get("response", {}).get("output") or []))
+            response = event.get("response") or {}
+            items.update(enumerate(response.get("output") or []))
+            usage = response.get("usage") or {}
             break
         elif kind in ("error", "response.failed", "response.incomplete", "response.cancelled"):
             raise RuntimeError(f"OpenAI Responses stream ended with {kind}.")
@@ -625,6 +618,8 @@ def parse_responses_stream(lines: Iterable[bytes]) -> dict[str, Any]:
         message["tool_calls"] = tool_calls
     if reasoning_items:
         message["reasoning_items"] = reasoning_items
+    if isinstance(usage.get("input_tokens"), int):
+        message["usage"] = {"input_tokens": usage["input_tokens"]}
     return message
 
 
@@ -635,26 +630,47 @@ def call_responses(
     model: str,
     tools: list[dict[str, Any]],
     effort: str | None = None,
+    on_text: TextCallback | None = None,
 ) -> dict[str, Any]:
     data = json.dumps(responses_payload(messages, model, tools, effort=effort)).encode("utf-8")
     credentials.refresh()
-    for attempt in range(2):
-        token = credentials.document["access_token"]
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        }
-        request = urllib.request.Request(RESPONSES_URL, data=data, headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(request, timeout=120) as response:
-                return parse_responses_stream(response)
-        except urllib.error.HTTPError as error:
-            if attempt == 0 and error.code == 401 and credentials.document.get("refresh_token"):
-                error.close()
-                credentials.refresh(rejected_token=token)
-                continue
-            with error:
-                body = error.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"OpenAI Responses HTTP {error.code}: {body}") from error
-    raise RuntimeError("OpenAI Responses request failed after token refresh.")
+    refreshed = False
+
+    def send() -> dict[str, Any]:
+        nonlocal refreshed
+        shown = False
+
+        def show(text: str) -> None:
+            nonlocal shown
+            shown = True
+            on_text(text)
+
+        while True:
+            token = credentials.document["access_token"]
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+            }
+            request = urllib.request.Request(RESPONSES_URL, data=data, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    return parse_responses_stream(response, show if on_text else None)
+            except urllib.error.HTTPError as error:
+                if not refreshed and error.code == 401 and credentials.document.get("refresh_token"):
+                    error.close()
+                    refreshed = True
+                    credentials.refresh(rejected_token=token)
+                    continue
+                raise
+            except (OSError, ValueError) as error:
+                if shown:
+                    raise Streamed() from error
+                raise
+
+    try:
+        return with_retries(send)
+    except urllib.error.HTTPError as error:
+        with error:
+            body = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"OpenAI Responses HTTP {error.code}: {body}") from error

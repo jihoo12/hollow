@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import oauth
+from . import agent, oauth
 from .profiles import DEFAULT_PROFILES_DIR
 from .repl import Repl
 from .sessions import EFFORT_LEVELS, activate_session, normalize_effort, print_sessions, run_session_turn, show_session_id
@@ -61,6 +61,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--sessions-dir", type=Path, default=os.environ.get("HOLLOW_SESSIONS_DIR") or ".hollow/sessions")
     p.add_argument("--max-steps", type=int, default=20)
     p.add_argument("--timeout", type=int, default=30)
+    p.add_argument(
+        "--context-warn", type=int, default=int(os.environ["HOLLOW_CONTEXT_WARN"]) if os.environ.get("HOLLOW_CONTEXT_WARN") else None,
+        help=f"Remind the model to prune its context above this many tokens (default {agent.DEFAULT_CONTEXT_WARN}, 0 = never)",
+    )
     p.add_argument("--confirm", action="store_true", help="Ask before running each bash command")
     action = p.add_mutually_exclusive_group()
     action.add_argument(

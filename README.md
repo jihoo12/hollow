@@ -10,9 +10,10 @@ hollow/
   repl.py      # 대화형 REPL과 슬래시 명령
   sessions.py  # 세션의 모델/추론 강도/프로필 결정, 턴 실행
   agent.py     # 에이전트 루프 (모델 호출 → 도구 실행 반복)
+  context.py   # AI가 자기 컨텍스트를 고치는 context 도구
   tools.py     # bash 도구, 프로필 도구 로딩/실행
   profiles.py  # 프로필과 시스템 프롬프트
-  llm.py       # Chat Completions 클라이언트
+  llm.py       # Chat Completions 클라이언트, 재시도
   oauth.py     # Sign in with ChatGPT, Responses API
   storage.py   # 세션/인증 JSON 저장
 profiles/      # 하네스 프로필 (AI가 직접 고치는 영역)
@@ -77,6 +78,17 @@ REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <
 
 `--prompt-file`(`HOLLOW_PROMPT_FILE`)은 프로필의 `PROMPT.md` 대신 다른 파일을 쓰고, `--system`(`HOLLOW_SYSTEM_PROMPT`)은 하네스 안내를 포함한 시스템 프롬프트 전체를 대체합니다. `--system ""`로 시스템 메시지를 생략할 수 있습니다.
 
+## 컨텍스트 관리 (AI가 직접)
+
+하네스는 대화를 자동으로 자르거나 요약하지 않습니다. 대신 모델에게 내장 `context` 도구를 주고 컨텍스트 관리를 맡깁니다.
+
+- `list`: 메시지별 번호, 역할, 크기, 미리보기와 전체 토큰 추정치
+- `show`: 메시지 하나를 전체 표시
+- `set`: 메시지 하나의 내용을 다시 쓰기 (예: 큰 도구 출력을 필요한 요점만 남기기)
+- `replace`: 연속된 메시지 범위를 요약 노트 하나로 바꾸거나, 내용 없이 지우기
+
+시스템 메시지와 현재 단계의 메시지는 고칠 수 없고, 도구 호출과 그 출력은 함께 남기거나 함께 지워야 합니다. 그래서 어떻게 편집해도 API에 보낼 수 있는 기록이 유지됩니다. 컨텍스트가 `--context-warn`(`HOLLOW_CONTEXT_WARN`, 프로필 `config.json`의 `"context_warn"`, 기본 100000토큰, `0`이면 끔)을 넘으면 도구 출력 끝에 정리를 권하는 한 줄이 붙습니다. 시스템 프롬프트는 바꾸지 않으므로 프롬프트 캐시가 깨지지 않습니다. REPL의 `/context`로 사람도 같은 목록을 볼 수 있습니다.
+
 ## 세션
 
 완료한 턴마다 세션을 `.hollow/sessions/`에 JSON으로 저장합니다. `--sessions-dir` 또는 `HOLLOW_SESSIONS_DIR`로 경로를 바꿀 수 있습니다. 시작과 종료 시 세션 ID가 표준 오류에 표시됩니다.
@@ -90,7 +102,9 @@ python3 -m hollow -c "이어서 설명해 줘"
 
 REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추론 강도 조회/변경, `/profile`로 프로필 관리, `/sessions`로 세션 목록 보기, `/resume [id]`로 대화 이어가기를 할 수 있습니다. `/new`는 새 ID로 시작하고, `/clear`는 현재 ID의 대화 기록을 비웁니다. `/quit`로 종료합니다.
 
-`--confirm`은 각 `bash` 명령 실행 전에 확인합니다. `--timeout`의 기본값은 명령당 30초이며 `--max-steps`의 기본값은 턴당 20단계입니다. 오류가 나거나 단계 한도에 도달한 턴은 저장되지 않습니다.
+`--confirm`은 각 `bash` 명령 실행 전에 확인합니다. `--timeout`의 기본값은 명령당 30초이며, 시간이 초과되면 명령이 띄운 백그라운드 프로세스까지 함께 종료합니다. 명령의 표준 입력은 비어 있고, 긴 출력은 앞부분과 뒷부분을 남기고 가운데를 자릅니다. `--max-steps`의 기본값은 턴당 20단계입니다.
+
+모델 응답은 스트리밍으로 바로 출력되고, 429·5xx·네트워크 오류는 백오프하며 최대 4번 시도합니다(출력이 시작된 뒤에는 재시도하지 않습니다). 턴 도중 Ctrl+C를 누르거나 오류·단계 한도로 멈추면 그때까지의 진행 내용을 저장하고(실행되지 않은 도구 호출은 중단됨으로 표시) REPL로 돌아옵니다. "계속"이라고 입력하면 이어서 진행합니다. 모델이 한 번도 응답하지 못한 턴은 저장하지 않습니다.
 
 ```bash
 python3 -m unittest discover -s tests -t .
