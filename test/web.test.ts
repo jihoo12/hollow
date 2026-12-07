@@ -241,3 +241,58 @@ test("switching profiles switches the page", async (t) => {
   assert.match((await request("GET", "/")).body, /^fancy/);
   assert.deepEqual(events, [{ type: "ui_changed" }]);
 });
+
+test("editing a message drops it and what followed, then runs the new text", async (t) => {
+  const { app, request } = await setup(t);
+  const calls = fakeChat(t, (messages) => ({ content: `answer to ${messages.at(-1)!.content}` }));
+  for (const text of ["first", "second", "third"]) {
+    await request("POST", "/api/send", { text });
+    await app.running;
+  }
+  const before = (await request("GET", "/api/state")).body;
+  const second = before.messages.find((m: { content: string }) => m.content === "second");
+  assert.equal(second.index, 3); // the system prompt is index 0
+  assert.equal((await request("POST", "/api/edit", { index: 2, text: "x" })).status, 400); // an assistant message
+  const events = record(app, t);
+  assert.equal((await request("POST", "/api/edit", { index: second.index, text: "second, better" })).status, 202);
+  await app.running;
+  assert.deepEqual(events[0], { type: "turn_start", text: "second, better", from: 3 });
+  assert.deepEqual(calls.at(-1)!.messages.slice(1).map((m) => m.content), ["first", "answer to first", "second, better"]);
+  const after = (await request("GET", "/api/state")).body;
+  assert.deepEqual(after.messages.map((m: { content: string }) => m.content), ["first", "answer to first", "second, better", "answer to second, better"]);
+});
+
+test("a failed edit keeps the conversation as it was", async (t) => {
+  const { app, request } = await setup(t);
+  let fail = false;
+  fakeChat(t, () => {
+    if (fail) throw new Error("model down");
+    return { content: "ok" };
+  });
+  await request("POST", "/api/send", { text: "keep me" });
+  await app.running;
+  fail = true;
+  await request("POST", "/api/edit", { index: 1, text: "replace" });
+  await app.running;
+  const state = (await request("GET", "/api/state")).body;
+  assert.deepEqual(state.messages.map((m: { content: string }) => m.content), ["keep me", "ok"]);
+});
+
+test("profile changes: an event after the turn, a diff, and undo", async (t) => {
+  const { app, request, profile } = await setup(t);
+  let step = 0;
+  fakeChat(t, () => (++step === 1 ? { tool_calls: [toolCall("1", `echo better > ${profile}/PROMPT.md`)] } : { content: "done" }));
+  const events = record(app, t);
+  await request("POST", "/api/send", { text: "improve your prompt" });
+  await app.running;
+  const changed = events.find((event) => event.type === "profile_changed");
+  assert.deepEqual(changed?.files, [{ path: "PROMPT.md", status: "modified" }]);
+  const diff = (await request("GET", "/api/profile_diff")).body;
+  assert.equal(diff.files[0].path, "PROMPT.md");
+  assert.match(diff.files[0].diff, /\n\+better\n/);
+  assert.match(diff.since.label, /improve your prompt/);
+  const undone = (await request("POST", "/api/command", { action: "undo" })).body;
+  assert.match(undone.message, /Reverted M PROMPT\.md/);
+  assert.notEqual(fs.readFileSync(path.join(profile, "PROMPT.md"), "utf8"), "better\n");
+  assert.deepEqual((await request("GET", "/api/profile_diff")).body.files, []);
+});

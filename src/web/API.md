@@ -50,14 +50,21 @@ Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token),
 | GET | `/api/options` | | `{models: [{slug, name}], efforts: [...], error?}`: what the account offers (may be slow) |
 | GET | `/api/events` | | server-sent events (below) |
 | POST | `/api/send` | `{text}` | 202 `{ok: true}`: starts a turn |
+| POST | `/api/edit` | `{index, text}` | 202 `{ok: true}`: replaces the user message at `index` and everything after it, then runs `text` |
+| GET | `/api/profile_diff` | | `{since: {created, label} \| null, files: [{path, status, diff}]}`: what `undo` would revert |
 | POST | `/api/stop` | `{}` | `{stopping: bool}`: interrupts the turn (progress is saved) |
 | POST | `/api/confirm` | `{id, allow}` | 200 or 409: answers a `confirm` event |
-| POST | `/api/command` | `{action, value}` | the new state object |
+| POST | `/api/command` | `{action, value}` | the new state object (with `message` when the command reports something) |
 
 Commands (`action`, with `value` as a string): `model` (name, empty = default), `effort` (none, low,
 medium, high, xhigh, max, default), `profile` (switch), `new_profile` (copy the current profile under a new
 name and switch), `confirm` ("1"/"0": ask before each bash command), `new_session`, `resume` (session ID or
-prefix, empty = latest), `clear` (empty the conversation). Commands return 409 while a turn runs.
+prefix, empty = latest), `clear` (empty the conversation), `undo` (put the profile back as it was before the
+latest change; `message` says what was reverted). Commands return 409 while a turn runs.
+
+`/api/edit` only takes the index of a message the user wrote (`role: "user"`, not a context note the
+assistant left). If the new turn fails before the model answers, the conversation is left as it was.
+`status` in `profile_diff` is `added`, `modified` or `deleted`; `diff` is a unified diff of that file.
 
 ### State object
 
@@ -68,14 +75,16 @@ prefix, empty = latest), `clear` (empty the conversation). Commands return 409 w
   "profile": "default", "profiles": ["default"], "ui": "profile",
   "auth_mode": "oauth", "confirm": false,
   "context_tokens": 1234, "context_warn": 100000,
-  "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": null, "tool_calls": [...]},
-               {"role": "tool", "tool_call_id": "call_1", "content": "...\n[exit_code=0]"}],
+  "messages": [{"role": "user", "content": "hi", "index": 1},
+               {"role": "assistant", "content": null, "tool_calls": [...], "index": 2},
+               {"role": "tool", "tool_call_id": "call_1", "content": "...\n[exit_code=0]", "index": 3}],
   "sessions": [{"id": "...", "updated_at": "...", "messages": 4, "preview": "first question"}],
   "busy": false, "pending_confirm": null
 }
 ```
 
-`messages` has no system prompt. An assistant message's `tool_calls` are
+`messages` has no system prompt; each message's `index` is its place in the session (the system prompt, when
+there is one, is 0), which `/api/edit` takes. An assistant message's `tool_calls` are
 `{id, type: "function", function: {name, arguments}}` where `arguments` is a JSON string (for bash:
 `{"command": "..."}`); the matching `tool` message carries the output. `ui` is `"profile"` when `ui/` is
 served, `"builtin"` otherwise. `pending_confirm` is the id of a confirm waiting for an answer.
@@ -89,15 +98,16 @@ events so far.
 
 | type | fields | meaning |
 | --- | --- | --- |
-| `turn_start` | `text` | a turn began with this user message |
+| `turn_start` | `text`, `from`? | a turn began with this user message; with `from`, it replaces the message at that index and everything after |
 | `text` | `text` | a piece of streamed model output |
 | `text_end` | | the streamed output is complete |
 | `message` | `text` | model output that was not streamed |
-| `tool_call` | `name`, `detail` | a tool is about to run (`detail`: the bash command, or the raw arguments) |
+| `tool_call` | `name`, `detail` | a tool is about to run (`detail`: the bash command, or the raw arguments). A sub-agent's calls (the `task` tool) are named `task › <tool>` |
 | `confirm` | `id` | waiting for `/api/confirm` before running it |
 | `confirmed` | `id` | that question was answered (by any page) or dropped |
 | `tool_result` | `name`, `result` | the tool's output |
 | `notice` | `text` | a status line from the harness (retries, "progress saved") |
+| `profile_changed` | `files` | the turn changed the profile: `[{path, status}]` (see `/api/profile_diff`) |
 | `error` | `text` | the turn failed |
 | `idle` | | the turn is over: fetch `/api/state` for the saved result |
 | `ui_changed` | | the files in `ui/` changed (the live-reload script reloads the page) |
