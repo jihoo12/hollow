@@ -172,6 +172,14 @@ test("the profile's ui/ replaces the built-in page; /_safe/ keeps it", async (t)
   assert.match(builtin.body, /<title>hollow<\/title>/);
   assert.match(builtin.body, /\/_hollow\/live\.js/);
   assert.match(String(builtin.headers["content-security-policy"]), /default-src 'self'/);
+  // the Markdown renderer is served next to the page, from both / and /_safe/
+  assert.match(builtin.body, /<script src="marked\.js"><\/script>/);
+  for (const url of ["/marked.js", "/_safe/marked.js"]) {
+    const marked = await request("GET", url);
+    assert.equal(marked.status, 200);
+    assert.match(String(marked.headers["content-type"]), /text\/javascript/);
+    assert.match(String(marked.body), /marked v\d+/);
+  }
 
   fs.mkdirSync(path.join(profile, "ui", "lib"), { recursive: true });
   fs.writeFileSync(path.join(profile, "ui", "index.html"), "<!doctype html><html><body><h1>mine</h1></body></html>");

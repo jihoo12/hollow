@@ -114,7 +114,7 @@ hollow --eval evals --profile default,research --repeat 3
 - `ui/` 안의 파일이 바뀌면 열려 있는 페이지가 알아서 새로고침되어, AI가 고치는 모습이 바로 보입니다.
 - **`/_safe/`는 항상 내장 화면을 띄웁니다.** AI가 UI를 망가뜨리면 시작할 때 출력된 `http://127.0.0.1:<port>/_safe/`를 열고 무엇이 문제인지 말해 주세요. AI가 `ui/`를 고치는 동안 그 화면에서 지켜볼 수 있습니다.
 - UI는 프로필마다 따로라서 `/profile`로 전환하면 화면도 바뀝니다. 내장 화면으로 돌아가려면 `ui/`를 지우면 됩니다.
-- 페이지는 다른 출처에서 아무것도 불러올 수 없습니다(Content-Security-Policy가 CDN을 막습니다). 라이브러리는 `ui/` 안에 파일로 넣어야 합니다.
+- 페이지는 다른 출처에서 아무것도 불러올 수 없습니다(Content-Security-Policy가 CDN을 막습니다). 라이브러리는 `ui/` 안에 파일로 넣어야 합니다. 내장 화면의 마크다운 렌더러 [marked](https://github.com/markedjs/marked)(MIT)도 그래서 `src/web/marked.js`로 들어 있습니다. 답변 속 원시 HTML은 글자로 보여 주고 링크는 http(s)/mailto만 남깁니다. 모델이 파일이나 웹 페이지를 인용하다가, 명령 실행 토큰을 가진 페이지에서 스크립트가 돌면 안 되기 때문입니다.
 
 ## 단체 채팅: claude와 agy
 
