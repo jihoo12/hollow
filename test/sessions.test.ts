@@ -232,6 +232,30 @@ test("checkpoints keep one snapshot per distinct state", (t) => {
   assert.equal(fs.readFileSync(path.join(dir, "a"), "utf8"), "1");
 });
 
+test("--json prints the turn as JSON lines; piped input joins the prompt", async (t) => {
+  const { run } = setup(t);
+  const saved = cli.io.readStdin;
+  cli.io.readStdin = async () => "line 1\nline 2\n";
+  t.after(() => void (cli.io.readStdin = saved));
+  let step = 0;
+  const calls = fakeChat(t, () => (++step === 1 ? { tool_calls: [toolCall("1", "echo hi")] } : { content: "two lines" }));
+  const { code, out, err } = await run("--json", "count", "these");
+  assert.equal(code, 0, err);
+  assert.equal(calls[0].messages.at(-1)!.content, "count these\n\n<stdin>\nline 1\nline 2\n</stdin>");
+  const events = out.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "message", "done"]);
+  assert.equal(events[1].detail, "echo hi");
+  assert.equal(events.at(-1).answer, "two lines");
+  assert.deepEqual(events.at(-1).stats, { steps: 2, toolCalls: 1, inputTokens: 0 });
+
+  cli.io.readStdin = async () => "just this\n";
+  assert.equal((await run()).code, 0); // piped input alone is a one-shot prompt, not REPL lines
+  assert.equal(calls.at(-1)!.messages.at(-1)!.content, "just this");
+  cli.io.readStdin = async () => null;
+  assert.match((await run("--json")).err, /--json needs a prompt/);
+  assert.match((await run("--json", "--confirm", "x")).err, /can't be used with --json/);
+});
+
 test("prompt file and direct override precedence", async (t) => {
   const { root } = setup(t);
   const envFile = path.join(root, "env.md");

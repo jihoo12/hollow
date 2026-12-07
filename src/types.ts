@@ -78,6 +78,7 @@ export interface Args {
   timeout: number;
   contextWarn: number | null;
   confirm: boolean;
+  json: boolean;
   web: boolean;
   port: number | null;
   noBrowser: boolean;

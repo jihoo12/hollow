@@ -93,6 +93,41 @@ export class Console implements Frontend {
   }
 }
 
+/** --json: every event as one JSON object per line on stdout, for scripts. */
+export class JsonLines implements Frontend {
+  emit(type: string, data: Record<string, unknown> = {}): void {
+    stdio.out(JSON.stringify({ type, ...data }) + "\n");
+  }
+
+  text(chunk: string): void {
+    this.emit("text", { text: chunk });
+  }
+
+  textEnd(): void {
+    this.emit("text_end");
+  }
+
+  message(content: string): void {
+    this.emit("message", { text: content });
+  }
+
+  toolCall(name: string, detail: string): void {
+    this.emit("tool_call", { name, detail });
+  }
+
+  async confirm(): Promise<boolean> {
+    return false; // --json refuses --confirm: there is nobody to ask
+  }
+
+  toolResult(name: string, result: string): void {
+    this.emit("tool_result", { name, result });
+  }
+
+  notice(text: string): void {
+    this.emit("notice", { text });
+  }
+}
+
 const storage = new AsyncLocalStorage<Frontend>();
 export const defaultConsole = new Console();
 

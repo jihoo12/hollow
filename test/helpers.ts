@@ -20,6 +20,8 @@ import * as ui from "../src/ui.ts";
 process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), "hollow-cwd-")));
 // New default profiles start from the one-line prompt, so tests see only the tools they write.
 profiles.starter.dir = null;
+// Nothing is piped in unless a test says so.
+cli.io.readStdin = async () => null;
 
 export function tempDir(t: TestContext): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hollow-test-")));
