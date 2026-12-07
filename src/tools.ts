@@ -44,7 +44,7 @@ export function truncate(text: string): string {
 }
 
 /** Kill the command and everything it started (its own process group). */
-function killGroup(pid: number | undefined): void {
+export function killGroup(pid: number | undefined): void {
   if (pid === undefined) return;
   try {
     process.kill(-pid, "SIGKILL");

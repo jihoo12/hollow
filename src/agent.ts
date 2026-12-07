@@ -20,6 +20,18 @@ export const providers = {
   responses: oauth.callResponses,
 };
 
+/**
+ * The conversation as the model receives it. In a group chat, another agent's reply is shown as a user
+ * message "[name]: text" (the model didn't write it), and display-only fields are left out.
+ */
+export function modelView(messages: Message[]): Message[] {
+  return messages.map((message) => {
+    const { speaker, activity: _activity, ...rest } = message;
+    if (speaker && speaker !== "hollow") return { role: "user", content: `[${speaker}]: ${message.content ?? ""}` };
+    return rest;
+  });
+}
+
 export function buildInitialMessages(systemPrompt: string): Message[] {
   return systemPrompt.trim() ? [{ role: "system", content: systemPrompt }] : [];
 }
@@ -208,22 +220,24 @@ async function runTask(prompt: string, system: string, options: TurnOptions): Pr
 }
 
 /**
- * Run one user turn, mutating messages.
+ * Run one user turn, mutating messages. A null userInput answers the conversation as it stands.
  *
  * On failure before the model answered, messages are restored. After that, the work done so far is kept
  * (with the turn marked as stopped) and the error is re-thrown, so callers may still save it.
  */
-export async function runTurn(messages: Message[], userInput: string, options: TurnOptions): Promise<void> {
+export async function runTurn(messages: Message[], userInput: string | null, options: TurnOptions): Promise<void> {
   const { maxSteps = 20, timeout = 30, confirm = false, credentials = null, effort = null, refresh, signal } = options;
   const depth = options.depth ?? 0;
   const stats = options.stats;
   const contextWarn = options.contextWarn ?? DEFAULT_CONTEXT_WARN;
-  const request: Send = (history, specs, onText) =>
-    credentials
+  const request: Send = (raw, specs, onText) => {
+    const history = modelView(raw);
+    return credentials
       ? providers.responses(history, { credentials, model: options.model, tools: specs, effort, onText, signal })
       : providers.chat(history, {
           baseUrl: options.baseUrl, apiKey: options.apiKey, model: options.model, tools: specs, effort, onText, signal,
         });
+  };
   const startLen = messages.length;
   let stepTools: ToolSpec[] = tools.TOOLS;
   let handlers: Handlers = {};
@@ -232,7 +246,7 @@ export async function runTurn(messages: Message[], userInput: string, options: T
   const out = ui.current();
 
   try {
-    messages.push({ role: "user", content: userInput });
+    if (userInput !== null) messages.push({ role: "user", content: userInput }); // null: answer what's there (a hand-off)
     for (let step = 0; step < maxSteps; step++) {
       if (refresh) {
         const loaded = await refresh();

@@ -37,6 +37,8 @@ against ctx.cwd, and call ctx.log to show progress to the user.
 (${WEB_DIR}/). To change the UI, start from a copy (cp -r ${WEB_DIR} ${dir}/ui) and edit it: open pages reload \
 when you save. The page's API is in ${WEB_DIR}/API.md. /_safe/ always serves the built-in page, so a broken UI \
 never locks the user out.
+You may share a group chat with other AI agents (claude, agy): their messages reach you as "[name]: text", and \
+writing @name in your reply hands them the conversation.
 The profile is saved before every turn: the user sees what you changed with /diff and can revert it with /undo.
 To measure a change instead of guessing, run task files against profiles: \
 node ${core}/main.ts --eval <folder> --profile <old>,<new> (format: ${path.join(path.dirname(core), "evals", "README.md")}).

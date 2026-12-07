@@ -13,7 +13,16 @@ export interface Message {
   tool_call_id?: string;
   reasoning_items?: unknown[]; // opaque Responses API items, sent back as they came
   usage?: { input_tokens?: number };
+  speaker?: string; // in a group chat: which agent wrote an assistant message (absent: hollow itself)
+  activity?: ToolActivity[]; // what another agent's tools did while it wrote this message
   [key: string]: unknown;
+}
+
+/** One tool call another agent made, kept for display. */
+export interface ToolActivity {
+  name: string;
+  detail: string;
+  result: string;
 }
 
 export interface ToolSpec {
@@ -45,7 +54,14 @@ export interface Session {
   messages: Message[];
   effort?: string;
   profile?: string;
+  room?: Room;
   [key: string]: unknown;
+}
+
+/** Group chat state: who answers by default, and each other agent's own conversation. */
+export interface Room {
+  last: string; // the agent the user addressed last
+  agents: Record<string, { conversation: string | null; seen: number }>; // seen: messages it already knows
 }
 
 export type TextCallback = (text: string) => void;

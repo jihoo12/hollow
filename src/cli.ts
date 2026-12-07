@@ -8,7 +8,7 @@ import * as oauth from "./oauth.ts";
 import { DEFAULT_PROFILES_DIR, expandHome } from "./profiles.ts";
 import { Repl } from "./repl.ts";
 import {
-  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, runSessionTurn, showSessionId,
+  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, showSessionId,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -16,6 +16,7 @@ import * as ui from "./ui.ts";
 import { eprint, print } from "./ui.ts";
 import { WebApp } from "./web.ts";
 import { runEvals } from "./evals.ts";
+import { runRoomTurn } from "./room.ts";
 
 export function loadDotenv(file = ".env"): void {
   let text: string;
@@ -246,18 +247,19 @@ async function runOnce(args: Args, shell: { session: Session }, credentials: oau
   };
   process.on("SIGINT", onSigint);
   try {
-    if (!args.json) return await runSessionTurn(args, shell.session, credentials, prompt, controller.signal);
+    if (!args.json) return await runRoomTurn(args, shell.session, credentials, prompt, controller.signal);
     const out = new ui.JsonLines();
     const stats = agent.newStats();
     out.emit("turn_start", { session: shell.session.id, text: prompt });
     try {
-      await ui.use(out, () => runSessionTurn(args, shell.session, credentials, prompt, controller.signal, { stats }));
+      await ui.use(out, () => runRoomTurn(args, shell.session, credentials, prompt, controller.signal, { stats }));
     } catch (error) {
       out.emit("error", { text: isInterrupt(error) ? "interrupted" : errorText(error), stats });
       throw error;
     }
     const last = shell.session.messages.at(-1);
-    out.emit("done", { session: shell.session.id, answer: last?.role === "assistant" ? (last.content ?? "") : "", stats });
+    const answer = last?.role === "assistant" ? (last.content ?? "") : "";
+    out.emit("done", { session: shell.session.id, speaker: last?.speaker ?? "hollow", answer, stats });
   } finally {
     process.off("SIGINT", onSigint);
   }

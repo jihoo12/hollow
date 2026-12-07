@@ -19,6 +19,7 @@ src/
   context.ts   # the context tool the AI uses to edit its own context
   checkpoints.ts # profile snapshots before each turn, /diff and /undo
   evals.ts     # --eval: run task files against profiles
+  room.ts      # group chat: routing @mentions, running the claude and agy CLIs
   tools.ts     # bash tool, loading and running profile tools
   profiles.ts  # profiles and the system prompt
   llm.ts       # Chat Completions client, streaming, retries
@@ -113,6 +114,24 @@ Ask the AI to change the web UI ("add a dark/light switch", "show token use per 
 - **`/_safe/` always serves the built-in page.** If the AI breaks its UI, open `http://127.0.0.1:<port>/_safe/` (printed at startup), tell it what's wrong, and it fixes `ui/` while you watch.
 - Each profile has its own UI, so `/profile` switches the page too. Remove `ui/` to go back to the built-in page.
 - Pages may not load anything from other origins (a Content-Security-Policy blocks CDNs), so libraries have to be saved into `ui/`.
+
+## Group chat: claude and agy
+
+If the `claude` (Claude Code) or `agy` command is installed, those agents can join the conversation, which works like a group chat: in the REPL, in `--json`, and in the web UI, where each reply shows who wrote it.
+
+```text
+> @claude look at the failing test         # claude answers
+> @agy do you agree?                       # agy answers
+> and the README?                          # no mention: agy, the agent you addressed last, answers
+> @all which approach is simpler?          # everyone answers in turn
+```
+
+- They run through their own command-line tools (`claude -p` and `agy -p` with stream-json output), so they use your own sign-in for those services. Their text and tool calls stream into hollow as they happen, and Stop ends them.
+- Each agent keeps its own conversation in its CLI. When it is called, it gets only the messages it hasn't seen yet (the user's, hollow's and the other agents', as `[name]: text`). An agent joining for the first time gets a short note about the chat and the recent messages. hollow's own model sees the other agents' replies the same way.
+- An agent that writes `@name` in its reply hands over to that agent, up to 4 hand-offs per message (`"handoffs"` in the profile's `config.json`).
+- Editing an earlier message in the web UI starts the agents that had seen what was dropped on a fresh conversation.
+- Settings go in the profile's `config.json`: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. hollow adds no permission flags, so each CLI's own permission settings decide what it may run. For example, `claude -p` runs only the tools its settings allow: add `"args": ["--permission-mode", "acceptEdits"]` or an `--allowedTools` list if you want it to do more. hollow reports tools it was refused.
+- `/agents` lists who is in the chat and who answers by default.
 
 ## Context management (by the AI)
 

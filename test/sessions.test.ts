@@ -243,8 +243,9 @@ test("--json prints the turn as JSON lines; piped input joins the prompt", async
   assert.equal(code, 0, err);
   assert.equal(calls[0].messages.at(-1)!.content, "count these\n\n<stdin>\nline 1\nline 2\n</stdin>");
   const events = out.trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "message", "done"]);
-  assert.equal(events[1].detail, "echo hi");
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "speaker", "tool_call", "tool_result", "message", "done"]);
+  assert.equal(events[1].name, "hollow");
+  assert.equal(events[2].detail, "echo hi");
   assert.equal(events.at(-1).answer, "two lines");
   assert.deepEqual(events.at(-1).stats, { steps: 2, toolCalls: 1, inputTokens: 0 });
 

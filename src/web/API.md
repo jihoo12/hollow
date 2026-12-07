@@ -79,9 +79,19 @@ assistant left). If the new turn fails before the model answers, the conversatio
                {"role": "assistant", "content": null, "tool_calls": [...], "index": 2},
                {"role": "tool", "tool_call_id": "call_1", "content": "...\n[exit_code=0]", "index": 3}],
   "sessions": [{"id": "...", "updated_at": "...", "messages": 4, "preview": "first question"}],
-  "busy": false, "pending_confirm": null
+  "busy": false, "pending_confirm": null,
+  "participants": [{"name": "hollow", "available": true, "model": null, "command": ""},
+                   {"name": "claude", "available": true, "model": null, "command": "claude"},
+                   {"name": "agy", "available": false, "model": null, "command": "agy"}],
+  "default_agent": "hollow"
 }
 ```
+
+**Group chat.** The conversation can include other agents (`participants`; `available` is false when their
+command isn't installed). A message that @mentions agents (`@claude`, `@agy`, `@hollow`, `@all`) goes to them;
+otherwise `default_agent` answers (the one the user addressed last). Another agent's reply is an assistant
+message with `speaker` (its name) and `activity` (`[{name, detail, result}]`: its tool calls); hollow's own
+messages have no `speaker`.
 
 `messages` has no system prompt; each message's `index` is its place in the session (the system prompt, when
 there is one, is 0), which `/api/edit` takes. An assistant message's `tool_calls` are
@@ -99,6 +109,7 @@ events so far.
 | type | fields | meaning |
 | --- | --- | --- |
 | `turn_start` | `text`, `from`? | a turn began with this user message; with `from`, it replaces the message at that index and everything after |
+| `speaker` | `name` | this agent speaks now (`hollow`, `claude`, `agy`); the events that follow are its own, until the next `speaker` or `idle` |
 | `text` | `text` | a piece of streamed model output |
 | `text_end` | | the streamed output is complete |
 | `message` | `text` | model output that was not streamed |

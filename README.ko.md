@@ -19,6 +19,7 @@ src/
   context.ts   # AI가 자기 컨텍스트를 고치는 context 도구
   checkpoints.ts # 턴마다 프로필 스냅숏, /diff와 /undo
   evals.ts     # --eval: 과제 파일로 프로필 평가
+  room.ts      # 단체 채팅: @멘션 처리, claude·agy CLI 실행
   tools.ts     # bash 도구, 프로필 도구 로딩/실행
   profiles.ts  # 프로필과 시스템 프롬프트
   llm.ts       # Chat Completions 클라이언트, 스트리밍, 재시도
@@ -113,6 +114,24 @@ hollow --eval evals --profile default,research --repeat 3
 - **`/_safe/`는 항상 내장 화면을 띄웁니다.** AI가 UI를 망가뜨리면 시작할 때 출력된 `http://127.0.0.1:<port>/_safe/`를 열고 무엇이 문제인지 말해 주세요. AI가 `ui/`를 고치는 동안 그 화면에서 지켜볼 수 있습니다.
 - UI는 프로필마다 따로라서 `/profile`로 전환하면 화면도 바뀝니다. 내장 화면으로 돌아가려면 `ui/`를 지우면 됩니다.
 - 페이지는 다른 출처에서 아무것도 불러올 수 없습니다(Content-Security-Policy가 CDN을 막습니다). 라이브러리는 `ui/` 안에 파일로 넣어야 합니다.
+
+## 단체 채팅: claude와 agy
+
+`claude`(Claude Code)나 `agy` 명령이 설치돼 있으면 그 에이전트들도 대화에 들어올 수 있습니다. 단체 채팅방처럼 동작하며 REPL, `--json`, 웹 UI 모두에서 쓸 수 있고, 웹 UI에서는 답마다 누가 썼는지 보입니다.
+
+```text
+> @claude 실패하는 테스트 좀 봐 줘          # claude가 답함
+> @agy 동의해?                             # agy가 답함
+> README는?                                # 멘션 없음: 마지막으로 부른 agy가 답함
+> @all 어느 방법이 더 간단해?               # 모두 차례로 답함
+```
+
+- 각자의 명령줄 도구(`claude -p`, `agy -p`, stream-json 출력)로 실행하므로, 그 서비스에 로그인한 내 계정을 그대로 씁니다. 답과 도구 호출이 실시간으로 hollow에 표시되고, Stop으로 멈출 수 있습니다.
+- 에이전트마다 자기 CLI 안에 대화를 따로 이어 갑니다. 부를 때는 그 에이전트가 아직 못 본 메시지(사용자, hollow, 다른 에이전트의 말)만 `[name]: text` 형식으로 보냅니다. 처음 들어오는 에이전트는 채팅방 안내와 최근 메시지를 받습니다. hollow의 모델도 다른 에이전트의 답을 같은 형식으로 봅니다.
+- 에이전트가 답에 `@name`을 쓰면 그 에이전트에게 차례가 넘어갑니다. 넘기기는 메시지 하나당 최대 4번입니다(프로필 `config.json`의 `"handoffs"`).
+- 웹 UI에서 이전 메시지를 수정하면, 지워진 내용을 봤던 에이전트는 새 대화로 다시 시작합니다.
+- 설정은 프로필의 `config.json`에 적습니다: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. hollow는 권한 플래그를 따로 붙이지 않으므로, 무엇을 실행할 수 있는지는 각 CLI의 권한 설정이 정합니다. 예를 들어 `claude -p`는 설정에서 허용한 도구만 실행합니다. 더 많은 일을 맡기려면 `"args": ["--permission-mode", "acceptEdits"]`나 `--allowedTools` 목록을 넣으세요. 거절된 도구는 hollow가 알려 줍니다.
+- `/agents`는 채팅방에 누가 있고 기본으로 누가 답하는지 보여 줍니다.
 
 ## 컨텍스트 관리 (AI가 직접)
 
