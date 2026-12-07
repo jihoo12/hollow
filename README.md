@@ -10,6 +10,8 @@ A lightweight AI agent harness built on the Python 3 standard library alone. The
 hollow/
   cli.py       # command-line arguments, entry point
   repl.py      # interactive REPL and slash commands
+  web.py       # local browser UI (--web); page in static/index.html
+  ui.py        # where a turn's output goes: the terminal or the web UI
   sessions.py  # per-session model/effort/profile resolution, running a turn
   agent.py     # agent loop (call the model → run tools, repeat)
   context.py   # the context tool the AI uses to edit its own context
@@ -29,6 +31,7 @@ Run it from the repository root with `python3 -m hollow`.
 ```bash
 export OPENAI_API_KEY="sk-..."        # or put it in .env
 python3 -m hollow                     # interactive REPL
+python3 -m hollow --web               # the same in a browser window
 python3 -m hollow "List the files in the current directory"
 python3 -m hollow --base-url http://localhost:11434/v1 -m qwen2.5-coder
 ```
@@ -109,6 +112,18 @@ There are three ways to enter multiple lines in the REPL:
 - Start with `"""` and everything up to a line ending with `"""` is one message (indentation kept). Ctrl+C cancels it.
 - End a line with `\` to continue on the next line.
 - Pasting several lines sends them as one message (on a terminal).
+
+## Web UI
+
+`python3 -m hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, and profile/model/effort settings. **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`) also work in the message box. Enter sends; Shift+Enter adds a line.
+
+```bash
+python3 -m hollow --web                    # opens http://127.0.0.1:8765/#token=...
+python3 -m hollow --web -c                 # continue the latest session
+python3 -m hollow --web --no-browser --port 9000
+```
+
+The server listens on 127.0.0.1 only (port 8765 by default, `--port` or `HOLLOW_WEB_PORT`; a free port is picked if it is taken). Because it can run shell commands, every API call needs the random token in the printed URL, and requests with any other Host header are refused, so other web pages open in your browser cannot drive it. The token changes each run: open the URL from the terminal. Ctrl+C in the terminal stops the server.
 
 ## Tool execution and reliability
 

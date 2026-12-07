@@ -10,6 +10,7 @@ from pathlib import Path
 from . import agent, oauth
 from .profiles import DEFAULT_PROFILES_DIR
 from .repl import Repl
+from .web import WebApp
 from .sessions import EFFORT_LEVELS, activate_session, normalize_effort, print_sessions, run_session_turn, show_session_id
 
 
@@ -66,6 +67,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Remind the model to prune its context above this many tokens (default {agent.DEFAULT_CONTEXT_WARN}, 0 = never)",
     )
     p.add_argument("--confirm", action="store_true", help="Ask before running each bash command")
+    p.add_argument("--web", action="store_true", help="Open the browser UI instead of the terminal REPL")
+    p.add_argument(
+        "--port", type=int, default=int(os.environ["HOLLOW_WEB_PORT"]) if os.environ.get("HOLLOW_WEB_PORT") else None,
+        help="Port for --web (default 8765, falling back to a free one; 0 = any free port)",
+    )
+    p.add_argument("--no-browser", action="store_true", help="With --web, print the URL without opening a browser")
     action = p.add_mutually_exclusive_group()
     action.add_argument(
         "--resume", metavar="SESSION_ID", nargs="?", const="", help="Resume by ID, unique prefix, or latest",
@@ -116,9 +123,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         normalize_effort(args.effort)
+        if args.web and args.prompt:
+            raise ValueError("--web takes no prompt: type it in the browser.")
         credentials = select_credentials(args)
         auth_mode = "oauth" if credentials is not None else "api-key"
-        shell = Repl(args, credentials, activate_session(args, auth_mode, args.resume))
+        session = activate_session(args, auth_mode, args.resume)
+        shell = WebApp(args, credentials, session) if args.web else Repl(args, credentials, session)
         show_session_id(shell.session)
         if args.prompt:
             run_session_turn(args, shell.session, credentials, " ".join(args.prompt))

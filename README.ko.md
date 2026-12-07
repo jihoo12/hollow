@@ -10,6 +10,8 @@ Python 3 표준 라이브러리만 쓰는 경량 AI 에이전트입니다. 모�
 hollow/
   cli.py       # 명령줄 인자, 진입점
   repl.py      # 대화형 REPL과 슬래시 명령
+  web.py       # 로컬 브라우저 UI (--web), 화면은 static/index.html
+  ui.py        # 턴 출력이 가는 곳: 터미널 또는 웹 UI
   sessions.py  # 세션의 모델/추론 강도/프로필 결정, 턴 실행
   agent.py     # 에이전트 루프 (모델 호출 → 도구 실행 반복)
   context.py   # AI가 자기 컨텍스트를 고치는 context 도구
@@ -29,6 +31,7 @@ tests/
 ```bash
 export OPENAI_API_KEY="sk-..."        # .env에 적어도 됩니다
 python3 -m hollow                     # 대화형 REPL
+python3 -m hollow --web               # 같은 것을 브라우저 창에서
 python3 -m hollow "현재 디렉터리의 파일을 보여 줘"
 python3 -m hollow --base-url http://localhost:11434/v1 -m qwen2.5-coder
 ```
@@ -109,6 +112,18 @@ REPL에서 여러 줄을 입력하는 방법은 세 가지입니다.
 - `"""`로 시작해 `"""`로 끝나는 줄까지 한 메시지로 보냅니다(들여쓰기 유지). 입력 중 Ctrl+C로 취소할 수 있습니다.
 - 줄 끝에 `\`를 붙이면 다음 줄로 이어집니다.
 - 여러 줄을 붙여넣으면 자동으로 한 메시지로 묶습니다(터미널에서만).
+
+## 웹 UI
+
+`python3 -m hollow --web`은 같은 에이전트를 터미널 대신 브라우저 화면으로 띄웁니다. 답변은 스트리밍되며 마크다운으로 렌더링되고, `bash` 명령은 출력과 종료 상태가 담긴 접이식 블록으로 보입니다. 세션 목록과 프로필/모델/추론 강도 설정도 있습니다. **Stop**은 Ctrl+C처럼 턴을 멈추고(실행 중인 명령은 종료, 진행 상황은 저장), "Ask before running commands"를 켜면 명령마다 **Run**/**Deny**를 누를 때까지 기다립니다. 입력창에서도 REPL의 슬래시 명령(`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`)을 쓸 수 있습니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다.
+
+```bash
+python3 -m hollow --web                    # http://127.0.0.1:8765/#token=... 을 엽니다
+python3 -m hollow --web -c                 # 최근 세션 이어서
+python3 -m hollow --web --no-browser --port 9000
+```
+
+서버는 127.0.0.1에서만 열립니다(기본 포트 8765, `--port` 또는 `HOLLOW_WEB_PORT`, 사용 중이면 빈 포트를 고릅니다). 셸 명령을 실행할 수 있는 서버라서 모든 API 호출에 출력된 URL의 무작위 토큰이 필요하고, 다른 Host 헤더로 온 요청은 거절합니다. 그래서 브라우저에 열린 다른 웹 페이지가 hollow를 조작할 수 없습니다. 토큰은 실행할 때마다 바뀌니 터미널에 나온 URL로 여세요. 터미널에서 Ctrl+C를 누르면 서버가 꺼집니다.
 
 ## 도구 실행과 안정성
 

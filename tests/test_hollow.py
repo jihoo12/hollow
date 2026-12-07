@@ -1,8 +1,10 @@
 import base64
+import http.client
 import io
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -11,7 +13,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
-from hollow import agent, cli, context, llm, oauth, profiles, repl, sessions, storage, tools, ui
+from hollow import agent, cli, context, llm, oauth, profiles, repl, sessions, storage, tools, ui, web
 
 
 def jwt(**claims):
@@ -1105,3 +1107,108 @@ class TestMultilineInput(unittest.TestCase):
         ):
             shell.run()
         self.assertEqual(sent, ["line 1\nline 2"])
+
+
+class TestWeb(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.dict(os.environ, {"OPENAI_API_KEY": "test"}, clear=True))
+        args = cli.parse_args([
+            "--sessions-dir", str(self.root / "sessions"), "--profiles-dir", str(self.root / "profiles"),
+            "--base-url", "http://example.invalid/v1", "-m", "fake",
+        ])
+        self.app = web.WebApp(args, None, sessions.activate_session(args, "api-key", None))
+        server = self.app.serve(0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def request(self, method, path, body=None, token=True, host=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.app.port, timeout=5)
+        self.addCleanup(connection.close)
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["X-Hollow-Token"] = self.app.token
+        if host:
+            headers["Host"] = host
+        connection.request(method, path, json.dumps(body) if body is not None else None, headers)
+        response = connection.getresponse()
+        raw = response.read()
+        return response.status, json.loads(raw) if raw and path.startswith("/api/") else raw
+
+    def run_queued_turn(self, replies):
+        job = self.app.jobs.get_nowait()
+        events = self.app.hub.subscribe()
+        with patch.object(llm, "call_llm", side_effect=replies), ui.use(web.WebFrontend(self.app.hub)):
+            job()
+        found = []
+        while not events.empty():
+            found.append(json.loads(events.get_nowait()))
+        return found
+
+    def test_api_needs_token_and_local_host(self):
+        self.assertEqual(self.request("GET", "/")[0], 200)
+        self.assertEqual(self.request("GET", "/api/state", token=False)[0], 401)
+        self.assertEqual(self.request("POST", "/api/send", {"text": "hi"}, token=False)[0], 401)
+        self.assertEqual(self.request("GET", "/api/state", host=f"evil.example:{self.app.port}")[0], 403)
+        status, state = self.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual((state["model"], state["profile"], state["messages"]), ("fake", "default", []))
+
+    def test_turn_streams_events_and_saves_session(self):
+        call = {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "echo hi"}'}}
+
+        def reply(messages, on_text, **_):
+            if messages[-1]["role"] == "user":
+                return {"role": "assistant", "content": None, "tool_calls": [call]}
+            on_text("done")
+            return {"role": "assistant", "content": "done"}
+
+        self.assertEqual(self.request("POST", "/api/send", {"text": "go"})[0], 202)
+        status, body = self.request("POST", "/api/command", {"action": "new_session"})
+        self.assertEqual((status, "busy" in body["error"]), (409, True))
+        self.assertEqual(self.request("POST", "/api/send", {"text": "again"})[0], 409)
+
+        events = self.run_queued_turn(reply)
+        self.assertEqual([event["type"] for event in events], ["turn_start", "tool_call", "tool_result", "text", "text_end", "idle"])
+        self.assertIn("hi", events[2]["result"])
+        state = self.request("GET", "/api/state")[1]
+        self.assertFalse(state["busy"])
+        self.assertTrue(state["session"]["saved"])
+        self.assertEqual([m["role"] for m in state["messages"]], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(state["sessions"][0]["preview"], "go")
+
+    def test_failed_turn_reports_error_and_frees_the_session(self):
+        self.request("POST", "/api/send", {"text": "go"})
+        events = self.run_queued_turn(RuntimeError("model down"))
+        self.assertEqual(events[-2:], [{"type": "error", "text": "model down"}, {"type": "idle"}])
+        self.assertEqual(self.request("POST", "/api/command", {"action": "new_session"})[0], 200)
+
+    def test_commands_change_settings(self):
+        state = self.request("POST", "/api/command", {"action": "effort", "value": "high"})[1]
+        self.assertEqual(state["effort"], "high")
+        state = self.request("POST", "/api/command", {"action": "new_profile", "value": "research"})[1]
+        self.assertEqual((state["profile"], state["profiles"]), ("research", ["default", "research"]))
+        state = self.request("POST", "/api/command", {"action": "confirm", "value": "1"})[1]
+        self.assertTrue(state["confirm"])
+        status, body = self.request("POST", "/api/command", {"action": "effort", "value": "loud"})
+        self.assertEqual((status, "Invalid effort" in body["error"]), (400, True))
+
+    def test_confirm_waits_for_the_matching_answer(self):
+        hub = self.app.hub
+        events = hub.subscribe()
+        answers = []
+        waiter = threading.Thread(target=lambda: answers.append(hub.ask_confirm()))
+        waiter.start()
+        ask = json.loads(events.get(timeout=2))["id"]
+        self.assertEqual(self.request("POST", "/api/confirm", {"id": "wrong", "allow": True})[0], 409)
+        self.assertEqual(self.request("POST", "/api/confirm", {"id": ask, "allow": True})[0], 200)
+        waiter.join(2)
+        self.assertEqual(answers, [True])
+        self.assertEqual(self.request("POST", "/api/confirm", {"id": ask, "allow": False})[0], 409)
+
+    def test_web_rejects_a_prompt(self):
+        code, _, stderr = invoke("--web", "hello")
+        self.assertEqual(code, 1)
+        self.assertIn("--web takes no prompt", stderr)
