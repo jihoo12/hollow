@@ -2,11 +2,13 @@
  * Group chat: the user, hollow's own agent and other agents' command-line tools (claude, agy) in one
  * conversation.
  *
- * session.messages is the room's transcript. Another agent's reply is stored as an assistant message with
- * a speaker (and its tool activity, for display); hollow's model sees it as "[name]: text". Each other agent
- * keeps its own CLI conversation, and the room remembers how much of the transcript it has seen, so a call
- * sends only what it missed. A message naming @agents goes to them; otherwise the agent the user addressed
- * last answers. An agent that writes @name in its reply hands over, a few times at most.
+ * session.messages is the room's one record, and hollow's model keeps it small with its context tool. The
+ * other agents keep no conversation of their own: each call starts their CLI afresh with a brief of that
+ * record (its newest part that fits "brief_tokens", context notes included), so what hollow prunes or folds
+ * is pruned for everyone, and nothing grows behind its back. Another agent's reply is stored as an assistant
+ * message with a speaker (and its tool activity, for display); hollow's model sees it as "[name]: text". A
+ * message naming @agents goes to them; otherwise the agent the user addressed last answers. An agent that
+ * writes @name in its reply hands over, a few times at most.
  */
 
 import { spawn } from "node:child_process";
@@ -16,9 +18,9 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { Interrupted, isInterrupt } from "./abort.ts";
-import { NOTE_PREFIX } from "./context.ts";
+import { estimateTokens, NOTE_PREFIX } from "./context.ts";
 import type * as oauth from "./oauth.ts";
-import { profileConfig, profileName } from "./profiles.ts";
+import { makePrompts, profileConfig, profileName } from "./profiles.ts";
 import {
   authModeOf, checkpointProfile, reportProfileChanges, runSessionTurn, sessionEffort, sessionModel, type TurnHooks,
 } from "./sessions.ts";
@@ -31,9 +33,8 @@ import * as ui from "./ui.ts";
 export const HOLLOW = "hollow";
 export const EXTERNAL = ["claude", "agy"] as const;
 export const DEFAULT_HANDOFFS = 4;
-const USER_CHARS = 6_000; // per user message, when catching an agent up
-const REPLY_CHARS = 2_000; // per message from another agent: it shares the folder and can look for itself
-const CATCH_UP_MESSAGES = 20; // at most, for an agent that starts fresh
+export const DEFAULT_BRIEF_TOKENS = 12_000;
+const MESSAGE_CHARS = 6_000; // per message in a brief: everyone shares the folder and can look for themselves
 
 export interface AgentConfig {
   command: string;
@@ -55,6 +56,12 @@ export function agentConfig(args: Args, session: Session, name: string): AgentCo
 export function maxHandoffs(args: Args, session: Session): number {
   const value = profileConfig(args, session).handoffs;
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : DEFAULT_HANDOFFS;
+}
+
+/** config.json "brief_tokens": how much of the record another agent gets per call. */
+export function briefTokens(args: Args, session: Session): number {
+  const value = profileConfig(args, session).brief_tokens;
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : DEFAULT_BRIEF_TOKENS;
 }
 
 /** The program a command names: a path, or the first match on PATH. */
@@ -91,7 +98,8 @@ export function participants(args: Args, session: Session): Participant[] {
 }
 
 export function room(session: Session): Room {
-  if (!session.room) session.room = { last: HOLLOW, agents: {} };
+  if (!session.room) session.room = { last: HOLLOW };
+  if ("agents" in session.room) delete (session.room as Room & { agents?: unknown }).agents; // from older versions
   return session.room;
 }
 
@@ -123,49 +131,51 @@ export function route(text: string, session: Session, everyone: Participant[]): 
   };
 }
 
-export function roomNote(name: string, everyone: string[]): string {
-  const others = everyone.filter((other) => other !== name).join(", ");
-  return `[group chat with the user and ${others}, in this folder. "[name]: text" is someone else's message; @name in your reply hands over.]`;
-}
-
-/** One transcript message as another agent reads it, or null to leave it out. */
+/** One record message as another agent reads it, or null to leave it out. */
 function asLine(message: Message): string | null {
   if (message.role === "system" || message.role === "tool") return null;
-  const text = String(message.content ?? "");
+  const text = String(message.content ?? "").trim();
+  if (!text) return null; // a step that only called tools: the files they touched are there to look at
   if (message.role === "user") {
-    if (text.startsWith(NOTE_PREFIX)) return null;
-    return `[user]: ${clip(text, USER_CHARS)}`;
+    if (text.startsWith(NOTE_PREFIX)) return `[summary]: ${clip(text.slice(NOTE_PREFIX.length).trim())}`;
+    return `[user]: ${clip(text)}`;
   }
-  // Only what was said: the tool calls behind it stay out, since the files they touched are there to look at.
-  if (!text.trim()) return null;
-  return `[${message.speaker ?? HOLLOW}]: ${clip(text.trim(), REPLY_CHARS)}`;
+  return `[${message.speaker ?? HOLLOW}]: ${clip(text)}`;
 }
 
-const clip = (text: string, chars: number) => (text.length > chars ? `${text.slice(0, chars)} …[cut]` : text);
+const clip = (text: string) => (text.length > MESSAGE_CHARS ? `${text.slice(0, MESSAGE_CHARS)} …[cut]` : text);
 
 /**
- * What to send an agent: the transcript it hasn't seen (minus its own messages). A lone user message is
- * sent as it is. An agent starting a fresh conversation first gets the room note.
+ * The record as another agent gets it: the newest messages that fit the budget (the last one, which it
+ * answers, always), oldest first, with a line saying how many earlier ones were left out.
  */
-export function promptFor(name: string, messages: Message[], seen: number, fresh: boolean, note: string): string {
-  let unseen = messages.slice(seen).filter((message) => message.speaker !== name);
-  if (fresh) unseen = unseen.slice(-CATCH_UP_MESSAGES);
-  const lines = unseen.map(asLine).filter((line): line is string => line !== null);
-  const last = unseen.at(-1);
-  let body: string;
-  if (lines.length === 1 && last?.role === "user") body = String(last.content);
-  else body = lines.join("\n\n");
-  return fresh ? `${note}\n\n${body}` : body;
+export function brief(messages: Message[], budget: number): string {
+  const lines = messages.map(asLine).filter((line): line is string => line !== null);
+  const kept: string[] = [];
+  let tokens = 0;
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const size = estimateTokens([{ role: "user", content: lines[index] }]);
+    if (kept.length && tokens + size > budget) break;
+    kept.unshift(lines[index]);
+    tokens += size;
+  }
+  const dropped = lines.length - kept.length;
+  if (dropped) kept.unshift(`[${dropped} earlier message${dropped === 1 ? "" : "s"} left out]`);
+  return kept.join("\n\n");
+}
+
+/** What another agent's CLI is started with: the profile's prompts/room.md, then the brief. */
+export function promptFor(note: string, messages: Message[], budget: number): string {
+  return [note, brief(messages, budget)].filter(Boolean).join("\n\n");
 }
 
 // ---- running another agent's CLI ------------------------------------------------------------------
 
 export interface CliResult {
-  conversation: string | null;
   text: string;
 }
 
-/** Turns one CLI's JSON lines into front-end calls, and remembers the conversation and final text. */
+/** Turns one CLI's JSON lines into front-end calls, and remembers the final text. */
 interface Parser {
   line(event: Record<string, unknown>): void;
   finish(): CliResult;
@@ -188,20 +198,39 @@ function contentText(content: unknown): string {
   return content === undefined || content === null ? "" : JSON.stringify(content);
 }
 
-/** claude -p --output-format stream-json --verbose --include-partial-messages */
+/** The name claude's sub-agent tool goes by. */
+const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
+
+/**
+ * claude -p --output-format stream-json --verbose --include-partial-messages
+ *
+ * Events with a parent_tool_use_id come from a sub-agent claude started with its Task tool: they go to a
+ * sub-agent front end (ui.subagent) of their own, so the user sees that work too, until the Task call's result.
+ */
 export class ClaudeParser implements Parser {
-  conversation: string | null = null;
   text = "";
   final: string | null = null;
   private blocks = new Map<number, string>();
-  private calls = new Map<string, string>();
+  private calls = new Map<string, { name: string; out: ui.Frontend }>();
+  private titles = new Map<string, string>(); // Task call id -> what it was asked
+  private subagents = new Map<string, ui.Subagent>(); // Task call id -> where its sub-agent's events go
   private streaming = false;
 
+  private subagentFor(parent: string): ui.Subagent {
+    let view = this.subagents.get(parent);
+    if (!view) {
+      view = ui.subagent(ui.current(), this.titles.get(parent) ?? "sub-agent");
+      this.subagents.set(parent, view);
+    }
+    return view;
+  }
+
   line(event: Record<string, unknown>): void {
-    const out = ui.current();
-    if (typeof event.session_id === "string") this.conversation = event.session_id;
-    const nested = event.parent_tool_use_id !== null && event.parent_tool_use_id !== undefined; // a sub-agent's
-    if (event.type === "stream_event" && isRecord(event.event) && !nested) {
+    const top = ui.current();
+    const parent = typeof event.parent_tool_use_id === "string" ? event.parent_tool_use_id : null;
+    const out = parent === null ? top : this.subagentFor(parent);
+    if (event.type === "stream_event" && isRecord(event.event)) {
+      if (parent !== null) return; // a sub-agent's text comes whole, in its assistant events
       const inner = event.event;
       const index = typeof inner.index === "number" ? inner.index : -1;
       if (inner.type === "message_start") this.blocks.clear();
@@ -221,38 +250,53 @@ export class ClaudeParser implements Parser {
       }
     } else if (event.type === "assistant" && isRecord(event.message) && Array.isArray(event.message.content)) {
       for (const part of event.message.content) {
-        if (!isRecord(part) || part.type !== "tool_use") continue;
-        const name = (nested ? "task › " : "") + shownName(String(part.name));
-        this.calls.set(String(part.id), name);
-        out.toolCall(name, commandOf(String(part.name), isRecord(part.input) ? part.input : {}));
+        if (!isRecord(part)) continue;
+        if (part.type === "text" && parent !== null && typeof part.text === "string" && part.text.trim()) {
+          out.message(part.text.trim());
+        }
+        if (part.type !== "tool_use") continue;
+        const raw = String(part.name);
+        const input = isRecord(part.input) ? part.input : {};
+        const id = String(part.id);
+        if (SUBAGENT_TOOLS.has(raw)) {
+          const asked = [input.description, input.prompt].find((value) => typeof value === "string" && value.trim());
+          this.titles.set(id, String(asked ?? "sub-agent"));
+        }
+        const name = SUBAGENT_TOOLS.has(raw) ? "task" : shownName(raw);
+        this.calls.set(id, { name, out });
+        out.toolCall(name, SUBAGENT_TOOLS.has(raw) && typeof input.prompt === "string" ? input.prompt : commandOf(raw, input));
       }
     } else if (event.type === "user" && isRecord(event.message) && Array.isArray(event.message.content)) {
       for (const part of event.message.content) {
         if (!isRecord(part) || part.type !== "tool_result") continue;
-        const name = this.calls.get(String(part.tool_use_id)) ?? "tool";
+        const id = String(part.tool_use_id);
+        this.subagents.get(id)?.close(); // a Task call's result: its sub-agent is done
+        this.subagents.delete(id);
+        const call = this.calls.get(id) ?? { name: "tool", out };
         const result = truncate(contentText(part.content));
-        out.toolResult(name, part.is_error ? `[error] ${result}` : result);
+        call.out.toolResult(call.name, part.is_error ? `[error] ${result}` : result);
       }
     } else if (event.type === "result") {
       if (typeof event.result === "string") this.final = event.result;
       const denied = Array.isArray(event.permission_denials) ? event.permission_denials : [];
       if (denied.length) {
         const names = [...new Set(denied.map((item) => (isRecord(item) ? String(item.tool_name) : "?")))].join(", ");
-        out.notice(`claude was not allowed to use: ${names} (allow it in claude's settings or config.json "agents")`);
+        top.notice(`claude was not allowed to use: ${names} (allow it in claude's settings or config.json "agents")`);
       }
       if (event.is_error) throw new Error(`claude: ${this.final || String(event.subtype ?? "error")}`);
     }
   }
 
   finish(): CliResult {
+    for (const view of this.subagents.values()) view.close();
+    this.subagents.clear();
     if (this.streaming) ui.current().textEnd();
-    return { conversation: this.conversation, text: (this.final ?? this.text).trim() };
+    return { text: (this.final ?? this.text).trim() };
   }
 }
 
 /** agy -p --output-format stream-json */
 export class AgyParser implements Parser {
-  conversation: string | null = null;
   text = "";
   final: string | null = null;
   private started = new Set<number>();
@@ -261,10 +305,8 @@ export class AgyParser implements Parser {
   line(event: Record<string, unknown>): void {
     const out = ui.current();
     const kind = event.event;
-    if (kind === "init" && typeof event.conversation_id === "string") this.conversation = event.conversation_id;
     if (kind === "step_update" && isRecord(event.step_update)) {
       const step = event.step_update;
-      if (typeof step.conversation_id === "string") this.conversation = step.conversation_id;
       const index = typeof step.step_index === "number" ? step.step_index : -1;
       if (step.step_type === "agent_response") {
         if (!this.started.has(index)) {
@@ -296,7 +338,6 @@ export class AgyParser implements Parser {
     }
     if (kind === "result" && isRecord(event.result)) {
       const result = event.result;
-      if (typeof result.conversation_id === "string") this.conversation = result.conversation_id;
       if (typeof result.response === "string") this.final = result.response;
       if (result.status !== undefined && result.status !== "SUCCESS") {
         throw new Error(`agy: ${String(result.error ?? result.status)}`);
@@ -306,15 +347,15 @@ export class AgyParser implements Parser {
 
   finish(): CliResult {
     if (this.streaming) ui.current().textEnd();
-    return { conversation: this.conversation, text: (this.final ?? this.text).trim() };
+    return { text: (this.final ?? this.text).trim() };
   }
 }
 
-export function cliArgs(name: string, prompt: string, conversation: string | null, config: AgentConfig): string[] {
+/** A fresh conversation every time: the brief in the prompt is all the agent gets. */
+export function cliArgs(name: string, prompt: string, config: AgentConfig): string[] {
   if (name === "claude") {
     return [
       "-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-      ...(conversation ? ["--resume", conversation] : []),
       ...(config.model ? ["--model", config.model] : []),
       ...config.args,
     ];
@@ -322,7 +363,6 @@ export function cliArgs(name: string, prompt: string, conversation: string | nul
   return [
     "-p", prompt, "--output-format", "stream-json",
     ...nodeDir().flatMap((dir) => ["--add-dir", dir]),
-    ...(conversation ? ["--conversation", conversation] : []),
     ...(config.model ? ["--model", config.model] : []),
     ...config.args,
   ];
@@ -340,13 +380,11 @@ export function nodeDir(): string[] {
 }
 
 /** Run an agent's CLI, streaming its events to the current front end. Stop kills it and everything it started. */
-export function runCli(
-  name: string, prompt: string, conversation: string | null, config: AgentConfig, cwd: string, signal?: AbortSignal,
-): Promise<CliResult> {
+export function runCli(name: string, prompt: string, config: AgentConfig, cwd: string, signal?: AbortSignal): Promise<CliResult> {
   const parser: Parser = name === "claude" ? new ClaudeParser() : new AgyParser();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new Interrupted());
-    const child = spawn(config.command, cliArgs(name, prompt, conversation, config), {
+    const child = spawn(config.command, cliArgs(name, prompt, config), {
       cwd, stdio: ["ignore", "pipe", "pipe"], detached: true,
     });
     let failure: unknown = null;
@@ -383,8 +421,8 @@ export function runCli(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      const result = parser.finish(); // closes sub-agents left open, also when stopped
       if (failure) return reject(failure);
-      const result = parser.finish();
       if (code !== 0 && !result.text) {
         return reject(new Error(`${name} exited with code ${code}${stderr.trim() ? `: ${stderr.trim().split("\n").slice(-3).join(" ")}` : ""}`));
       }
@@ -393,15 +431,22 @@ export function runCli(
   });
 }
 
-/** Passes everything on, and keeps what the agent's tools did and said, for the transcript. */
-class Recorder implements ui.Frontend {
+/**
+ * Passes everything on, and keeps what the agent said and its tools did, for the record. A sub-agent's work
+ * is kept on the tool call that started it.
+ */
+class Recorder implements ui.Subagent {
   parent: ui.Frontend;
   activity: ToolActivity[] = [];
   said = "";
   private open: ToolActivity[] = [];
+  private view: ui.Subagent | null; // when this records a sub-agent: its front end
+  private onClose: ((recorder: Recorder) => void) | null;
 
-  constructor(parent: ui.Frontend) {
-    this.parent = parent;
+  constructor(parent: ui.Frontend, view: ui.Subagent | null = null, onClose: ((recorder: Recorder) => void) | null = null) {
+    this.parent = view ?? parent;
+    this.view = view;
+    this.onClose = onClose;
   }
   text(chunk: string): void {
     this.said += chunk;
@@ -411,6 +456,7 @@ class Recorder implements ui.Frontend {
     this.parent.textEnd();
   }
   message(content: string): void {
+    this.said += (this.said ? "\n\n" : "") + content;
     this.parent.message(content);
   }
   toolCall(name: string, detail: string): void {
@@ -433,6 +479,21 @@ class Recorder implements ui.Frontend {
   notice(text: string): void {
     this.parent.notice(text);
   }
+  subagent(title: string): ui.Subagent {
+    const owner = [...this.open].reverse().find((item) => item.name === "task") ?? this.open.at(-1);
+    return new Recorder(this.parent, ui.subagent(this.parent, title), (child) => {
+      if (owner && (child.said.trim() || child.activity.length)) owner.subagent = [child.asMessage()];
+    });
+  }
+  close(): void {
+    this.view?.close();
+    this.onClose?.(this);
+  }
+  asMessage(): Message {
+    const message: Message = { role: "assistant", content: this.said.trim() };
+    if (this.activity.length) message.activity = this.activity;
+    return message;
+  }
 }
 
 // ---- a room turn ----------------------------------------------------------------------------------
@@ -440,48 +501,43 @@ class Recorder implements ui.Frontend {
 /** Exposed so tests can swap in fakes. */
 export const runners = { cli: runCli };
 
-/** Another agent answers: catch it up, run its CLI, add its reply to the transcript and save. */
+/** Another agent answers: brief it from the record, run its CLI, add its reply to the record and save. */
 async function externalTurn(
   args: Args, session: Session, credentials: oauth.Credentials | null, name: string, userInput: string | null,
   base: Message[], signal: AbortSignal | undefined, hooks: TurnHooks,
 ): Promise<void> {
-  const state = room(session);
   const config = agentConfig(args, session, name);
-  const known = state.agents[name] ?? { conversation: null, seen: 0 };
   const added: Message[] = userInput === null ? [] : [{ role: "user", content: userInput }];
-  const transcript = [...base, ...added];
-  const fresh = !known.conversation;
+  const record = [...base, ...added];
   const everyone = participants(args, session).filter((participant) => participant.available).map((participant) => participant.name);
-  const prompt = promptFor(name, transcript, fresh ? 0 : known.seen, fresh, roomNote(name, everyone));
+  const note = makePrompts(args, session)("room", { name, others: everyone.filter((other) => other !== name).join(", ") });
+  const prompt = promptFor(note, record, briefTokens(args, session));
   const recorder = new Recorder(ui.current());
-  const saved = checkpointProfile(args, session, `before ${name}: ${prompt.split(/\s+/).join(" ").slice(-60)}`);
+  const label = String(record.at(-1)?.content ?? "").split(/\s+/).join(" ").slice(0, 60);
+  const saved = checkpointProfile(args, session, `before ${name}: ${label}`);
   const authMode = authModeOf(credentials);
-  const save = (messages: Message[], conversation: string | null) => {
-    state.agents[name] = { conversation, seen: messages.length };
-    return saveSession(
+  const save = (messages: Message[]) =>
+    saveSession(
       args.sessionsDir, session, sessionModel(args, authMode, session), authMode, messages, sessionEffort(args, session),
       profileName(args, session),
     );
-  };
   let result: CliResult;
   try {
-    result = await ui.use(recorder, () => runners.cli(name, prompt, known.conversation, config, process.cwd(), signal));
+    result = await ui.use(recorder, () => runners.cli(name, prompt, config, process.cwd(), signal));
   } catch (error) {
     reportProfileChanges(saved, hooks);
     if (recorder.said.trim() || recorder.activity.length) {
       const reason = isInterrupt(error) ? "interrupted by the user" : errorText(error);
-      const reply: Message = {
-        role: "assistant", speaker: name, content: `${recorder.said.trim()}\n[hollow: ${name} stopped early: ${reason}]`.trim(),
-      };
-      if (recorder.activity.length) reply.activity = recorder.activity;
-      await save([...transcript, reply], known.conversation);
+      const reply = { ...recorder.asMessage(), speaker: name };
+      reply.content = `${reply.content}\n[hollow: ${name} stopped early: ${reason}]`.trim();
+      await save([...record, reply]);
     }
     throw error;
   }
   reportProfileChanges(saved, hooks);
-  const reply: Message = { role: "assistant", speaker: name, content: result.text || recorder.said.trim() };
-  if (recorder.activity.length) reply.activity = recorder.activity;
-  await save([...transcript, reply], result.conversation ?? known.conversation);
+  const reply: Message = { ...recorder.asMessage(), speaker: name };
+  if (result.text) reply.content = result.text;
+  await save([...record, reply]);
 }
 
 /**
@@ -501,13 +557,7 @@ export async function runRoomTurn(
     out.notice(`${name} is not available: '${config.command}' was not found (install it, or set its "command" in config.json "agents")`);
   }
   if (!targets.length) throw new Error("Nobody here can answer that message.");
-  const state = room(session);
-  if (hooks.from !== undefined) {
-    for (const [name, known] of Object.entries(state.agents)) {
-      if (known.seen > hooks.from) state.agents[name] = { conversation: null, seen: 0 }; // its conversation has what was dropped
-    }
-  }
-  state.last = targets[targets.length - 1];
+  room(session).last = targets[targets.length - 1];
   const queue = [...targets];
   const names = everyone.filter((participant) => participant.available).map((participant) => participant.name);
   let handoffs = 0;

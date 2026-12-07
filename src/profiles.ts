@@ -24,30 +24,40 @@ const SKIP_COPY = new Set(["node_modules", "__pycache__", ".snapshots"]);
  */
 export const starter: { dir: string | null } = { dir: path.join(DEFAULT_PROFILES_DIR, DEFAULT_PROFILE) };
 
-export function selfNote(name: string, dir: string, root: string): string {
-  const core = CORE_DIR;
-  return `[hollow] Profile "${name}" at ${dir} (core: ${core}/).
-You can upgrade your own harness by editing this profile. Changes apply on your next step (config.json: next turn).
-- PROMPT.md: your instructions. config.json: {"model": "...", "effort": "..."}.
-- tools/<name>.ts: a new tool, run by Node.js ${process.versions.node} with types stripped (no enums or namespaces). \
-Export SPEC = {name, description, parameters} (JSON schema) and run(args, ctx) returning a string (or a Promise of one). \
-ctx = {signal, cwd, timeout, log(text)}: pass ctx.signal to long work so Stop can end it, resolve relative paths \
-against ctx.cwd, and call ctx.log to show progress to the user.
-- ui/: the web UI (hollow --web). If ui/index.html exists, it is served instead of the built-in page \
-(${WEB_DIR}/). To change the UI, start from a copy (cp -r ${WEB_DIR} ${dir}/ui) and edit it: open pages reload \
-when you save. The page's API is in ${WEB_DIR}/API.md. /_safe/ always serves the built-in page, so a broken UI \
-never locks the user out.
-You may share a group chat with other AI agents (claude, agy): their messages reach you as "[name]: text", and \
-writing @name in your reply hands them the conversation.
-The profile is saved before every turn: the user sees what you changed with /diff and can revert it with /undo.
-To measure a change instead of guessing, run task files against profiles: \
-node ${core}/main.ts --eval <folder> --profile <old>,<new> (format: ${path.join(path.dirname(core), "evals", "README.md")}).
-Your context is yours to manage: nothing trims the conversation for you. With the context tool, list it and \
-cut large tool outputs or finished sub-tasks down to what still matters (set), or fold old stretches into a short \
-note (replace). Prune before the context grows large; keep facts, decisions and open threads you still need. \
-config.json "context_warn" (tokens, 0 = off) sets when the harness reminds you.
-Keep a profile general for its purpose. For task-specific setups, make a new profile \
-(cp -r ${dir} ${root}/<name>) and ask the user to switch with /profile <name>. Edit the core only for changes every profile needs.`;
+/** Fill {{name}} placeholders; unknown names are left as they are. */
+export function renderTemplate(text: string, vars: Record<string, string>): string {
+  return text.replace(/\{\{\s*([A-Za-z_]+)\s*\}\}/g, (match, name: string) => (Object.hasOwn(vars, name) ? vars[name] : match));
+}
+
+/**
+ * Everything the harness says to a model comes from the profile: PROMPT.md is the system prompt, and
+ * prompts/<name>.md are the situational texts (subagent, recovery, context-warn, room). A missing file means
+ * nothing is said.
+ */
+export type PromptFn = (name: string, vars?: Record<string, string>) => string;
+
+export function profilePrompt(profile: string, name: string, vars: Record<string, string> = {}): string {
+  const file = path.join(profile, "prompts", `${name}.md`);
+  return isFile(file) ? renderTemplate(fs.readFileSync(file, "utf8"), vars).trim() : "";
+}
+
+/** The profile's prompts/*.md, for the agent loop and the group chat. */
+export function makePrompts(args: ProfileArgs, session?: Session | null): PromptFn {
+  return (name, vars) => profilePrompt(profileDir(args, session), name, vars);
+}
+
+/** The values PROMPT.md can use. */
+export function promptVars(profile: string, profilesDir: string, errors: string[]): Record<string, string> {
+  return {
+    profile: path.basename(profile),
+    profile_dir: profile,
+    profiles_dir: profilesDir,
+    core_dir: CORE_DIR,
+    web_dir: WEB_DIR,
+    evals_readme: path.join(path.dirname(CORE_DIR), "evals", "README.md"),
+    node_version: process.versions.node,
+    profile_errors: errors.length ? "Fix these profile errors:\n" + errors.map((error) => `- ${error}`).join("\n") : "",
+  };
 }
 
 type ProfileArgs = Pick<Args, "profile" | "profilesDir">;
@@ -151,11 +161,13 @@ export async function loadSystemPrompt(args: Args, session?: Session | null, err
   if (args.system !== null) return args.system;
   const profile = profileDir(args, session);
   const promptFile = args.promptFile ? expandHome(args.promptFile) : path.join(profile, "PROMPT.md");
-  const base = args.promptFile || isFile(promptFile) ? fs.readFileSync(promptFile, "utf8").trim() : "";
+  const template = args.promptFile || isFile(promptFile) ? fs.readFileSync(promptFile, "utf8") : "";
   const problems = errors ?? (await profileErrors(profile));
-  let note = selfNote(path.basename(profile), profile, path.resolve(args.profilesDir));
-  if (problems.length) note += "\nFix these profile errors:\n" + problems.map((error) => `- ${error}`).join("\n");
-  return `${base}\n\n${note}`.trim();
+  const vars = promptVars(profile, path.resolve(args.profilesDir), problems);
+  let prompt = renderTemplate(template, vars);
+  // errors must reach the model even when PROMPT.md has no place for them
+  if (problems.length && !/\{\{\s*profile_errors\s*\}\}/.test(template)) prompt += "\n\n" + vars.profile_errors;
+  return prompt.trim();
 }
 
 /** Reload the system prompt and tools before each step, so the agent's own edits apply right away. */

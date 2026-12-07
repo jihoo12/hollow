@@ -74,12 +74,13 @@ hollow는 AI가 스스로 하네스를 고칠 수 있도록 설계되어 있습�
 profiles/
   default/
     PROMPT.md        # 시스템 프롬프트
+    prompts/*.md     # 하네스가 모델에게 하는 나머지 말 전부 (아래 참고)
     config.json      # 선택: {"model": "...", "effort": "...", "context_warn": 100000}
     tools/*.ts       # 도구: default에는 read, write, edit가 들어 있고 AI가 더 만듭니다
     ui/              # 선택: AI가 직접 만드는 웹 UI (--web이 내장 화면 대신 띄움)
 ```
 
-- 시스템 프롬프트는 프로필의 `PROMPT.md`에 짧은 하네스 안내(프로필 경로, 고치는 방법)를 덧붙인 것입니다.
+- **하네스가 모델에게 하는 말은 전부 프로필에 있습니다.** 시스템 프롬프트는 프로필의 `PROMPT.md` 그대로이고, 하네스는 `{{자리표시자}}`(`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `profile_errors`)만 채웁니다. 나머지 문구는 `prompts/`에 있습니다: `subagent.md`(`task` 서브에이전트의 시스템 프롬프트에 덧붙음), `recovery.md`(컨텍스트가 넘쳤을 때, `{{index}}`), `context-warn.md`(정리하라는 알림, `{{tokens}}`), `room.md`(claude와 agy가 받는 안내, `{{name}}`, `{{others}}`). 파일이 없으면 아무 말도 하지 않습니다. 도구 설명(`bash`, `context`, `task`)은 각 도구 정의의 일부라서 코드에 남아 있습니다.
 - 도구 파일은 `SPEC = {name, description, parameters}`와 `run(args, ctx)`를 export합니다. `run`은 문자열이나 문자열을 돌려주는 Promise를 반환합니다. `ctx`는 `{signal, cwd, timeout, log}`입니다. Stop이나 Ctrl+C를 누르면 `signal`이 중단되고, 도구가 이를 무시해도 하네스는 기다리지 않고 턴을 멈춥니다. `log(text)`는 사용자에게 진행 상황을 보여 줍니다(모델에게는 가지 않음). 파일은 타입만 지우고 실행하는 TypeScript라서, 컴파일이 필요한 문법(enum, namespace)은 오류로 표시됩니다. `.js`, `.mjs`도 됩니다. 파일이 바뀔 때마다 다시 불러오므로 AI가 만든 도구를 같은 턴 안에서 바로 쓸 수 있습니다. `_`로 시작하는 파일은 무시합니다.
 - 기본 `default` 프로필에는 `read`(줄 번호, offset/limit), `write`, `edit`(정확한 문자열 치환, 일치하는 곳이 여러 개면 거절) 도구가 들어 있습니다. heredoc이나 `sed`로 파일을 고치면 실수가 잦기 때문입니다. 평범한 프로필 도구라서 AI가 고칠 수 있고, 빈 상태로 만든 프로필에는 없습니다. `default` 프로필이 없으면 기본 프로필을 복사해서 만듭니다.
 - 도구나 `config.json`에 오류가 있으면 시스템 프롬프트에 오류가 표시되어 AI가 직접 고칠 수 있습니다. 하네스는 멈추지 않습니다.
@@ -92,7 +93,7 @@ hollow --profile research "..."   # 또는 HOLLOW_PROFILE=research
 
 REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <name> [source]`로 현재(또는 지정한) 프로필을 복사해 새 프로필을 만들고 전환합니다. 세션은 사용한 프로필을 기억합니다. 프로필 위치는 `--profiles-dir` 또는 `HOLLOW_PROFILES_DIR`로 바꿀 수 있고, `default`가 없으면 자동으로 만듭니다.
 
-`--prompt-file`(`HOLLOW_PROMPT_FILE`)은 프로필의 `PROMPT.md` 대신 다른 파일을 쓰고, `--system`(`HOLLOW_SYSTEM_PROMPT`)은 하네스 안내를 포함한 시스템 프롬프트 전체를 대체합니다. `--system ""`로 시스템 메시지를 생략할 수 있습니다.
+`--prompt-file`(`HOLLOW_PROMPT_FILE`)은 프로필의 `PROMPT.md` 대신 다른 파일을 쓰고, `--system`(`HOLLOW_SYSTEM_PROMPT`)은 시스템 프롬프트 전체를 대체합니다. `--system ""`로 시스템 메시지를 생략할 수 있습니다.
 
 ### 프로필 평가 (`--eval`)
 
@@ -127,10 +128,9 @@ hollow --eval evals --profile default,research --repeat 3
 ```
 
 - 각자의 명령줄 도구(`claude -p`, `agy -p`, stream-json 출력)로 실행하므로, 그 서비스에 로그인한 내 계정을 그대로 씁니다. 답과 도구 호출이 실시간으로 hollow에 표시되고, Stop으로 멈출 수 있습니다.
-- 에이전트마다 자기 CLI 안에 대화를 따로 이어 갑니다. 부를 때는 그 에이전트가 아직 못 본 메시지(사용자, hollow, 다른 에이전트의 말)만 `[name]: text` 형식으로 보냅니다. 모두 같은 폴더에서 일하므로 직접 확인할 수 있어서, 한 말만 보내고 그 뒤에 실행한 명령은 빼며 긴 답은 자릅니다. 처음 들어오는 에이전트는 한 줄짜리 채팅방 안내와 최근 메시지 20개를 받습니다.
+- **기록은 하나, 압축도 모두에게.** 세션의 대화가 채팅의 유일한 기록이고, hollow의 모델이 `context` 도구로 그것을 작게 유지합니다. claude와 agy는 자기 대화를 따로 이어 가지 않습니다. 부를 때마다 CLI를 새로 시작하고, `prompts/room.md`와 기록의 요약본을 `[name]: text` 형식으로 줍니다. 요약본은 프로필 `config.json`의 `"brief_tokens"`(기본 12000) 안에 들어가는 최근 메시지이고, hollow의 컨텍스트 노트는 `[summary]: …`로 들어갑니다. 그래서 hollow가 정리하거나 접은 내용은 모두에게서 사라지고, 어느 에이전트의 대화도 보이지 않는 곳에서 불어나지 않습니다. 모두 같은 폴더에서 일하므로 직접 확인할 수 있어서, 한 말만 보내고 그 뒤에 실행한 명령은 빼며 긴 메시지는 자릅니다.
 - agy는 작업 폴더만 보이는 샌드박스에서 명령을 실행합니다. 그래서 hollow를 실행 중인 Node.js가 홈 폴더 아래(nvm, fnm, volta 등)에 있으면 그 폴더를 `--add-dir`로 넘깁니다. 다른 폴더가 필요하면 `"args": ["--add-dir", "..."]`를 넣으세요. hollow의 모델도 다른 에이전트의 답을 같은 형식으로 봅니다.
 - 에이전트가 답에 `@name`을 쓰면 그 에이전트에게 차례가 넘어갑니다. 넘기기는 메시지 하나당 최대 4번입니다(프로필 `config.json`의 `"handoffs"`).
-- 웹 UI에서 이전 메시지를 수정하면, 지워진 내용을 봤던 에이전트는 새 대화로 다시 시작합니다.
 - 설정은 프로필의 `config.json`에 적습니다: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. hollow는 권한 플래그를 따로 붙이지 않으므로, 무엇을 실행할 수 있는지는 각 CLI의 권한 설정이 정합니다. 예를 들어 `claude -p`는 설정에서 허용한 도구만 실행합니다. 더 많은 일을 맡기려면 `"args": ["--permission-mode", "acceptEdits"]`나 `--allowedTools` 목록을 넣으세요. 거절된 도구는 hollow가 알려 줍니다.
 - `/agents`는 채팅방에 누가 있고 기본으로 누가 답하는지 보여 줍니다.
 
@@ -143,7 +143,7 @@ hollow --eval evals --profile default,research --repeat 3
 - `set`: 메시지 하나의 내용을 다시 쓰기 (예: 큰 도구 출력을 필요한 요점만 남기기)
 - `replace`: 연속된 메시지 범위를 요약 노트 하나로 바꾸거나, 내용 없이 지우기
 
-`task` 도구도 있습니다. 모델이 독립적인 일(넓은 검색, 코드에 대한 질문, 명확한 변경)을 서브에이전트에게 맡기면, 서브에이전트는 빈 컨텍스트로 시작해 `task`를 뺀 같은 도구로 일합니다. 대화에는 서브에이전트의 최종 보고만 들어옵니다. 서브에이전트의 도구 호출은 `task › …`로 표시되고, `--confirm`과 Stop도 그대로 적용됩니다.
+`task` 도구도 있습니다. 모델이 독립적인 일(넓은 검색, 코드에 대한 질문, 명확한 변경)을 서브에이전트에게 맡기면, 서브에이전트는 빈 컨텍스트로 시작해 `task`를 뺀 같은 도구로 일합니다. 대화에는 서브에이전트의 최종 보고만 들어오지만, 사용자는 서브에이전트가 일하는 모습을 볼 수 있습니다. 웹 UI에서는 `task` 호출 안에서 서브에이전트의 글과 도구 호출이 실시간으로 나오고(실행 중엔 펼쳐짐), 그 작업이 세션에 저장되어 새로고침 후에도 남습니다. 터미널에서는 `┌─ task:`와 `└─ task done` 사이에 보입니다. claude가 자기 Task 도구로 띄운 서브에이전트도 똑같이 보입니다. `--confirm`과 Stop도 그대로 적용됩니다.
 
 시스템 메시지와 현재 단계의 메시지는 고칠 수 없고, 도구 호출과 그 출력은 함께 남기거나 함께 지워야 합니다. 그래서 어떻게 편집해도 API에 보낼 수 있는 기록이 유지됩니다. 컨텍스트가 `--context-warn`(`HOLLOW_CONTEXT_WARN`, 프로필 `config.json`의 `"context_warn"`, 기본 100000토큰, `0`이면 끔)을 넘으면 도구 출력 끝에 정리를 권하는 한 줄이 붙습니다. 시스템 프롬프트는 바꾸지 않으므로 프롬프트 캐시가 깨지지 않습니다. REPL의 `/context`로 사람도 같은 목록을 볼 수 있습니다.
 
@@ -170,7 +170,7 @@ REPL에서 여러 줄을 입력하는 방법은 세 가지입니다.
 
 ### 스크립트에서 쓰기
 
-파이프로 넣은 입력은 `<stdin>` 태그로 감싸 프롬프트에 붙고, 프롬프트가 없으면 그 입력이 프롬프트가 됩니다(그래서 `cat task.md | hollow`는 REPL 줄로 읽지 않고 한 턴을 실행합니다). `--json`은 턴을 한 줄에 JSON 객체 하나씩 출력합니다. 웹 UI 이벤트와 같은 `turn_start`, `text`, `text_end`, `message`, `tool_call`, `tool_result`, `notice` 뒤에 `answer`와 `stats`(`steps`, `toolCalls`, `inputTokens`)가 담긴 `done`이나 `error`가 옵니다. `--json`에는 프롬프트가 필요하고 `--confirm`과 함께 쓸 수 없습니다.
+파이프로 넣은 입력은 `<stdin>` 태그로 감싸 프롬프트에 붙고, 프롬프트가 없으면 그 입력이 프롬프트가 됩니다(그래서 `cat task.md | hollow`는 REPL 줄로 읽지 않고 한 턴을 실행합니다). `--json`은 턴을 한 줄에 JSON 객체 하나씩 출력합니다. 웹 UI 이벤트와 같은 `turn_start`, `text`, `text_end`, `message`, `tool_call`, `tool_result`, `notice`, `task_start`, `task_end`(서브에이전트의 이벤트에는 `task` id가 붙음) 뒤에 `answer`와 `stats`(`steps`, `toolCalls`, `inputTokens`)가 담긴 `done`이나 `error`가 옵니다. `--json`에는 프롬프트가 필요하고 `--confirm`과 함께 쓸 수 없습니다.
 
 ## 웹 UI
 

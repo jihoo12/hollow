@@ -157,7 +157,8 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
   }
 
   const out = ui.current();
-  out.toolCall(name, name === "bash" ? command : rawArgs);
+  const detail = name === "bash" ? command : name === "task" && typeof args.prompt === "string" ? args.prompt : rawArgs;
+  out.toolCall(name, detail);
   if (options.confirm && !(await out.confirm(options.signal))) return "[denied by user]";
 
   let result: string;

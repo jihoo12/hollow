@@ -298,3 +298,45 @@ test("profile changes: an event after the turn, a diff, and undo", async (t) => 
   assert.notEqual(fs.readFileSync(path.join(profile, "PROMPT.md"), "utf8"), "better\n");
   assert.deepEqual((await request("GET", "/api/profile_diff")).body.files, []);
 });
+
+test("a sub-agent's events carry its id, between task_start and task_end, and its work is shown after the turn", () => {
+  const hub = new web.Hub();
+  const lines: string[] = [];
+  hub.subscribe((line) => void lines.push(line));
+  const page = new web.WebFrontend(hub);
+  page.toolCall("task", "find it");
+  const sub = page.subagent("find it");
+  sub.text("looking");
+  sub.toolCall("bash", "ls");
+  sub.toolResult("bash", "a");
+  sub.close();
+  page.toolResult("task", "found");
+  const events = lines.map((line) => JSON.parse(line));
+  const id = events[1].id;
+  assert.deepEqual(events, [
+    { type: "tool_call", name: "task", detail: "find it" },
+    { type: "task_start", id, title: "find it" },
+    { type: "text", text: "looking", task: id },
+    { type: "tool_call", name: "bash", detail: "ls", task: id },
+    { type: "tool_result", name: "bash", result: "a", task: id },
+    { type: "task_end", task: id },
+    { type: "tool_result", name: "task", result: "found" },
+  ]);
+  const shown = web.visibleMessage({ role: "tool", tool_call_id: "t", content: "found", subagent: [{ role: "assistant", content: "x" }] });
+  assert.deepEqual(shown.subagent, [{ role: "assistant", content: "x" }]);
+});
+
+test("--json: a sub-agent's events carry its id too", async () => {
+  const ui = await import("../src/ui.ts");
+  const { out } = await capture(async () => {
+    const json = new ui.JsonLines();
+    const sub = json.subagent("job");
+    sub.toolCall("bash", "ls");
+    sub.close();
+  });
+  assert.deepEqual(out.trim().split("\n").map((line) => JSON.parse(line)), [
+    { type: "task_start", id: "t1", title: "job" },
+    { type: "tool_call", name: "bash", detail: "ls", task: "t1" },
+    { type: "task_end", task: "t1" },
+  ]);
+});

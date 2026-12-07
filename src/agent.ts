@@ -4,6 +4,7 @@ import { isInterrupt } from "./abort.ts";
 import * as context from "./context.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
+import type { PromptFn } from "./profiles.ts";
 import * as tools from "./tools.ts";
 import type { Handlers, Message, ToolSpec } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -26,7 +27,7 @@ export const providers = {
  */
 export function modelView(messages: Message[]): Message[] {
   return messages.map((message) => {
-    const { speaker, activity: _activity, ...rest } = message;
+    const { speaker, activity: _activity, subagent: _subagent, ...rest } = message;
     if (speaker && speaker !== "hollow") return { role: "user", content: `[${speaker}]: ${message.content ?? ""}` };
     return rest;
   });
@@ -52,14 +53,18 @@ export function closeInterruptedTurn(messages: Message[], error: unknown): void 
   messages.push({ role: "assistant", content: `[hollow: turn stopped early: ${stopReason(error)}]` });
 }
 
-export function contextFooter(messages: Message[], inputTokens: number | undefined, warn: number): string {
+/** The profile's prompts/context-warn.md, appended to tool output once the context is past the warning size. */
+export function contextFooter(
+  messages: Message[], inputTokens: number | undefined, warn: number, prompt: PromptFn = noPrompts,
+): string {
   const tokens = Math.max(inputTokens ?? 0, context.estimateTokens(messages));
   if (warn <= 0 || tokens < warn) return "";
-  return (
-    `\n[hollow: context is ~${tokens.toLocaleString("en-US")} tokens. Prune what you no longer need with the ` +
-    "context tool (list, then set/replace).]"
-  );
+  const text = prompt("context-warn", { tokens: tokens.toLocaleString("en-US") });
+  return text ? `\n${text}` : "";
 }
+
+/** No profile: the harness says nothing of its own. */
+export const noPrompts: PromptFn = () => "";
 
 export const TASK_SPEC: ToolSpec = {
   type: "function",
@@ -78,10 +83,6 @@ export const TASK_SPEC: ToolSpec = {
   },
 };
 
-export const SUBAGENT_NOTE =
-  "\n\n[hollow] You are a sub-agent doing one job for another agent. Your final message is all it will see: " +
-  "make it a complete, concise report (what you found or did, with file paths and evidence). You cannot ask it questions.";
-
 /** Counts a turn adds up as it runs (shared with its sub-agents). */
 export interface TurnStats {
   steps: number;
@@ -91,31 +92,6 @@ export interface TurnStats {
 
 export function newStats(): TurnStats {
   return { steps: 0, toolCalls: 0, inputTokens: 0 };
-}
-
-/** A sub-agent's output: its tool calls are shown (marked as the task's), its own text is not. */
-export class TaskFrontend implements ui.Frontend {
-  parent: ui.Frontend;
-
-  constructor(parent: ui.Frontend) {
-    this.parent = parent;
-  }
-
-  text(): void {}
-  textEnd(): void {}
-  message(): void {}
-  toolCall(name: string, detail: string): void {
-    this.parent.toolCall(`task › ${name}`, detail);
-  }
-  confirm(signal?: AbortSignal): Promise<boolean> {
-    return this.parent.confirm(signal);
-  }
-  toolResult(name: string, result: string): void {
-    this.parent.toolResult(`task › ${name}`, result);
-  }
-  notice(text: string): void {
-    this.parent.notice(`task: ${text}`);
-  }
 }
 
 /** The text a finished sub-agent leaves: its last words, or what it said before it was stopped. */
@@ -134,15 +110,10 @@ export function isContextOverflow(error: unknown): boolean {
 export const MAX_RECOVERIES = 2; // per turn
 const RECOVERY_STEPS = 8;
 
-export function recoveryPrompt(messages: Message[]): string {
-  return (
-    `[hollow] Your conversation no longer fits the model's context window, so the last request failed. You see ` +
-    "only this index of it. Use the context tool now to make it much smaller (aim for under half): cut large tool " +
-    "outputs down to their point (set) and fold finished stretches into short notes (replace). Keep the user's " +
-    "requests, decisions, facts you still need and open threads; the newest messages matter most. Every message " +
-    "except 0 can be edited now. When you are done, reply with one line saying what you cut, and the turn will go on.\n\n" +
-    context.describe(messages)
-  );
+/** The profile's prompts/recovery.md with the conversation's index, or the index alone. */
+export function recoveryPrompt(messages: Message[], prompt: PromptFn = noPrompts): string {
+  const index = context.describe(messages);
+  return prompt("recovery", { index }) || index;
 }
 
 type Send = (history: Message[], specs: ToolSpec[], onText: (text: string) => void) => Promise<Message>;
@@ -156,7 +127,7 @@ async function recoverContext(messages: Message[], send: Send, options: TurnOpti
   const before = context.estimateTokens(messages);
   out.notice(`the conversation (~${before.toLocaleString("en-US")} tokens) no longer fits the model; asking it to prune`);
   const handlers: Handlers = { context: context.makeHandler(messages, true) };
-  const view: Message[] = [{ role: "user", content: recoveryPrompt(messages) }];
+  const view: Message[] = [{ role: "user", content: recoveryPrompt(messages, options.prompt) }];
   if (messages[0]?.role === "system") view.unshift(messages[0]);
   for (let step = 0; step < RECOVERY_STEPS; step++) {
     const reply = await send(view, [context.SPEC], () => {});
@@ -196,25 +167,46 @@ export interface TurnOptions {
   stats?: TurnStats;
   /** 0 for the user's turn, 1 inside a task (which can't start another). */
   depth?: number;
+  /** The profile's prompts/<name>.md (subagent, recovery, context-warn). */
+  prompt?: PromptFn;
 }
 
-/** Run a sub-agent for the task tool and return its report. Interrupts propagate; other failures are reported. */
-async function runTask(prompt: string, system: string, options: TurnOptions): Promise<string> {
+/** What a sub-agent did, kept on the task's tool message for display: no opaque or model-only fields. */
+export function subagentLog(messages: Message[]): Message[] {
+  return messages.map((message) => {
+    const { reasoning_items: _reasoning, usage: _usage, ...rest } = message;
+    return rest;
+  });
+}
+
+/**
+ * Run a sub-agent for the task tool and return its report. The user watches it through ui.subagent(); what
+ * it did is handed to keep(). Interrupts propagate; other failures are reported.
+ */
+async function runTask(
+  prompt: string, system: string, options: TurnOptions, keep: (log: Message[]) => void,
+): Promise<string> {
   if (!prompt.trim()) return "[error] 'prompt' must describe the job";
-  const messages: Message[] = buildInitialMessages(system ? system + SUBAGENT_NOTE : SUBAGENT_NOTE.trim());
+  const note = (options.prompt ?? noPrompts)("subagent");
+  const withNote = (text: string) => [text, note].filter(Boolean).join("\n\n");
+  const messages: Message[] = buildInitialMessages(withNote(system));
   const start = messages.length;
   const parent = options.refresh;
   const refresh: Refresh | undefined = parent && (async () => {
     const loaded = await parent();
-    return { ...loaded, system: loaded.system ? loaded.system + SUBAGENT_NOTE : "" };
+    return { ...loaded, system: loaded.system ? withNote(loaded.system) : "" };
   });
+  const view = ui.subagent(ui.current(), prompt);
   try {
-    await ui.use(new TaskFrontend(ui.current()), () => runTurn(messages, prompt, { ...options, refresh, depth: 1 }));
+    await ui.use(view, () => runTurn(messages, prompt, { ...options, refresh, depth: 1 }));
   } catch (error) {
     if (isInterrupt(error)) throw error;
     const kept = messages.at(-1)?.content?.startsWith("[hollow: turn stopped early") ? messages.slice(0, -1) : messages;
     const partial = taskReport(kept, start);
     return `[task stopped early: ${stopReason(error)}]` + (partial ? `\nIts last words:\n${partial}` : "");
+  } finally {
+    view.close();
+    keep(subagentLog(messages.slice(start + 1))); // after the prompt, which the task call shows
   }
   return taskReport(messages, start) || "[the task finished without a report]";
 }
@@ -258,9 +250,10 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       }
       const stepHandlers: Handlers = { ...handlers, context: context.makeHandler(messages) };
       const builtins: ToolSpec[] = [context.SPEC];
+      let taskLog = null as Message[] | null; // set by a task call, kept on its tool message
       if (depth === 0) {
         const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
-        stepHandlers.task = (args) => runTask(String(args.prompt ?? ""), system, options);
+        stepHandlers.task = (args) => runTask(String(args.prompt ?? ""), system, options, (log) => void (taskLog = log));
         builtins.push(TASK_SPEC);
       }
       let streamed = false;
@@ -300,9 +293,14 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
         const output = await tools.executeTool(fn.name ?? "", fn.arguments ?? "", {
           timeout, confirm, handlers: stepHandlers, signal, cwd: options.cwd,
         });
-        messages.push({ role: "tool", tool_call_id: call.id, content: output });
+        const result: Message = { role: "tool", tool_call_id: call.id, content: output };
+        if (taskLog) {
+          result.subagent = taskLog;
+          taskLog = null;
+        }
+        messages.push(result);
       }
-      const footer = contextFooter(messages, msg.usage?.input_tokens, contextWarn);
+      const footer = contextFooter(messages, msg.usage?.input_tokens, contextWarn, options.prompt);
       if (footer) {
         const last = messages[messages.length - 1];
         messages[messages.length - 1] = { ...last, content: (last.content ?? "") + footer };

@@ -91,7 +91,8 @@ assistant left). If the new turn fails before the model answers, the conversatio
 command isn't installed). A message that @mentions agents (`@claude`, `@agy`, `@hollow`, `@all`) goes to them;
 otherwise `default_agent` answers (the one the user addressed last). Another agent's reply is an assistant
 message with `speaker` (its name) and `activity` (`[{name, detail, result}]`: its tool calls); hollow's own
-messages have no `speaker`.
+messages have no `speaker`. A sub-agent's work is kept for display as `subagent` (a list of messages in the
+same shape): on the `tool` message of hollow's `task` call, or on an `activity` item of claude's Task call.
 
 `messages` has no system prompt; each message's `index` is its place in the session (the system prompt, when
 there is one, is 0), which `/api/edit` takes. An assistant message's `tool_calls` are
@@ -100,6 +101,8 @@ there is one, is 0), which `/api/edit` takes. An assistant message's `tool_calls
 served, `"builtin"` otherwise. `pending_confirm` is the id of a confirm waiting for an answer.
 
 ## Events
+
+Any event may carry `task`: it then belongs to that sub-agent (see `task_start`), not to the turn itself.
 
 `/api/events` is a stream of `data: <json>` lines, each event followed by a blank line, with
 `: keepalive` comments in between. `EventSource` can't send headers, so read it with `fetch` and a
@@ -113,7 +116,9 @@ events so far.
 | `text` | `text` | a piece of streamed model output |
 | `text_end` | | the streamed output is complete |
 | `message` | `text` | model output that was not streamed |
-| `tool_call` | `name`, `detail` | a tool is about to run (`detail`: the bash command, or the raw arguments). A sub-agent's calls (the `task` tool) are named `task › <tool>` |
+| `tool_call` | `name`, `detail` | a tool is about to run (`detail`: the bash command, a task's prompt, or the raw arguments) |
+| `task_start` | `id`, `title` | a sub-agent starts (hollow's `task` tool, or claude's Task tool), run by the latest `tool_call`. Until `task_end`, its own events carry `task: <id>` |
+| `task_end` | `task` | that sub-agent is done (the `tool_result` of the call that ran it follows) |
 | `confirm` | `id` | waiting for `/api/confirm` before running it |
 | `confirmed` | `id` | that question was answered (by any page) or dropped |
 | `tool_result` | `name`, `result` | the tool's output |

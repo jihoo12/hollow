@@ -74,12 +74,13 @@ hollow is designed so the AI can improve its own harness. Those changes happen p
 profiles/
   default/
     PROMPT.md        # system prompt
+    prompts/*.md     # everything else the harness says to a model (see below)
     config.json      # optional: {"model": "...", "effort": "...", "context_warn": 100000}
     tools/*.ts       # tools: read, write, edit ship with default; the AI adds its own
     ui/              # optional: the AI's own web UI (served by --web instead of the built-in page)
 ```
 
-- The system prompt is the profile's `PROMPT.md` plus a short harness note (the profile's path and how to change it).
+- **Every word the harness says to a model is in the profile.** The system prompt is the profile's `PROMPT.md` and nothing else; the harness only fills in `{{placeholders}}` (`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `profile_errors`). The other texts are in `prompts/`: `subagent.md` (added to a `task` sub-agent's system prompt), `recovery.md` (when the context overflows; `{{index}}`), `context-warn.md` (the pruning reminder; `{{tokens}}`) and `room.md` (what claude and agy are told; `{{name}}`, `{{others}}`). A missing file means nothing is said. Tool descriptions (`bash`, `context`, `task`) stay in the code, as part of each tool's definition.
 - A tool file exports `SPEC = {name, description, parameters}` and `run(args, ctx)`, which returns a string or a Promise of one. `ctx` is `{signal, cwd, timeout, log}`: `signal` aborts when the user presses Stop or Ctrl+C (the harness stops waiting even if the tool ignores it), and `log(text)` shows progress to the user without sending it to the model. Files are TypeScript with types stripped, so syntax that needs compiling (enums, namespaces) is reported as an error; `.js` and `.mjs` work too. A tool is imported again whenever its file changes, so a tool the AI writes is usable within the same turn. Files starting with `_` are ignored.
 - The bundled `default` profile comes with `read` (line-numbered, with offset/limit), `write` and `edit` (exact text replacement that refuses ambiguous matches) tools, since editing files through heredocs and `sed` goes wrong often. They are ordinary profile tools, so the AI can change them, and a profile created from scratch doesn't have them. A missing `default` profile starts as a copy of the bundled one.
 - If a tool or `config.json` has an error, it is shown in the system prompt so the AI can fix it. The harness keeps running.
@@ -92,7 +93,7 @@ hollow --profile research "..."   # or HOLLOW_PROFILE=research
 
 In the REPL, `/profile` lists profiles, `/profile <name>` switches, and `/profile new <name> [source]` copies the current (or given) profile into a new one and switches to it. Sessions remember their profile. Change the profiles location with `--profiles-dir` or `HOLLOW_PROFILES_DIR`; `default` is created automatically if missing.
 
-`--prompt-file` (`HOLLOW_PROMPT_FILE`) uses another file instead of the profile's `PROMPT.md`, and `--system` (`HOLLOW_SYSTEM_PROMPT`) replaces the whole system prompt, harness note included. `--system ""` omits the system message.
+`--prompt-file` (`HOLLOW_PROMPT_FILE`) uses another file instead of the profile's `PROMPT.md`, and `--system` (`HOLLOW_SYSTEM_PROMPT`) replaces the whole system prompt. `--system ""` omits the system message.
 
 ### Measuring profiles (`--eval`)
 
@@ -127,10 +128,9 @@ If the `claude` (Claude Code) or `agy` command is installed, those agents can jo
 ```
 
 - They run through their own command-line tools (`claude -p` and `agy -p` with stream-json output), so they use your own sign-in for those services. Their text and tool calls stream into hollow as they happen, and Stop ends them.
-- Each agent keeps its own conversation in its CLI. When it is called, it gets only the messages it hasn't seen yet (the user's, hollow's and the other agents', as `[name]: text`): only what was said, not the commands behind it, with long replies cut, since every agent works in the same folder and can look for itself. An agent joining for the first time gets a one-line note about the chat and the last 20 messages.
+- **One record, compressed for everyone.** The session's conversation is the chat's only record, and hollow's model keeps it small with its `context` tool. claude and agy keep no conversation of their own: every call starts their CLI afresh with `prompts/room.md` and a brief of the record, as `[name]: text`, the newest messages that fit `"brief_tokens"` in the profile's `config.json` (default 12000), with hollow's context notes as `[summary]: …`. So what hollow prunes or folds is gone for everyone, and no agent's history grows out of sight. Only what was said goes in, not the commands behind it, with long messages cut, since every agent works in the same folder and can look for itself.
 - agy runs commands in a sandbox that sees only the workspace, so hollow passes `--add-dir` with the folder of the Node.js running hollow when that is under your home folder (nvm, fnm, volta and the like). Give it other folders with `"args": ["--add-dir", "..."]`. hollow's own model sees the other agents' replies the same way.
 - An agent that writes `@name` in its reply hands over to that agent, up to 4 hand-offs per message (`"handoffs"` in the profile's `config.json`).
-- Editing an earlier message in the web UI starts the agents that had seen what was dropped on a fresh conversation.
 - Settings go in the profile's `config.json`: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. hollow adds no permission flags, so each CLI's own permission settings decide what it may run. For example, `claude -p` runs only the tools its settings allow: add `"args": ["--permission-mode", "acceptEdits"]` or an `--allowedTools` list if you want it to do more. hollow reports tools it was refused.
 - `/agents` lists who is in the chat and who answers by default.
 
@@ -143,7 +143,7 @@ The harness never trims or summarizes the conversation on its own. Instead it gi
 - `set`: rewrite one message (e.g. cut a large tool output down to what still matters)
 - `replace`: swap a contiguous range of messages for one summary note, or remove it if no content is given
 
-There is also a `task` tool: the model hands a self-contained job (a broad search, a question about the code, a well-specified change) to a sub-agent that starts with an empty context and has the same tools except `task`. Only the sub-agent's final report comes back into the conversation. Its tool calls are shown marked `task › …`, and `--confirm` and Stop apply to it too.
+There is also a `task` tool: the model hands a self-contained job (a broad search, a question about the code, a well-specified change) to a sub-agent that starts with an empty context and has the same tools except `task`. Only the sub-agent's final report comes back into the conversation, but you watch the sub-agent work: in the web UI its text and tool calls stream inside the `task` call (open while it runs), and its work is saved with the session so it is there after a reload; the terminal shows it between `┌─ task:` and `└─ task done`. Sub-agents claude starts with its own Task tool are shown the same way. `--confirm` and Stop apply to them too.
 
 The system message and the current step's messages are frozen, and a tool call and its output must be kept or removed together, so no edit can produce a history the API would reject. When the context exceeds `--context-warn` (`HOLLOW_CONTEXT_WARN`, or `"context_warn"` in the profile's `config.json`; default 100000 tokens, `0` turns it off), a one-line reminder to prune is appended to tool output. The system prompt is left untouched, so prompt caching keeps working. `/context` in the REPL shows you the same listing.
 
@@ -170,7 +170,7 @@ There are three ways to enter multiple lines in the REPL:
 
 ### Scripting
 
-Input piped into hollow is added to the prompt inside `<stdin>` tags, or is the prompt when none is given (so `cat task.md | hollow` runs one turn instead of reading REPL lines). `--json` prints the turn as one JSON object per line: `turn_start`, `text`, `text_end`, `message`, `tool_call`, `tool_result` and `notice` as in the web UI's events, then `done` with `answer` and `stats` (`steps`, `toolCalls`, `inputTokens`), or `error`. `--json` needs a prompt and can't be combined with `--confirm`.
+Input piped into hollow is added to the prompt inside `<stdin>` tags, or is the prompt when none is given (so `cat task.md | hollow` runs one turn instead of reading REPL lines). `--json` prints the turn as one JSON object per line: `turn_start`, `text`, `text_end`, `message`, `tool_call`, `tool_result`, `notice`, `task_start` and `task_end` as in the web UI's events (a sub-agent's events carry its `task` id), then `done` with `answer` and `stats` (`steps`, `toolCalls`, `inputTokens`), or `error`. `--json` needs a prompt and can't be combined with `--confirm`.
 
 ## Web UI
 

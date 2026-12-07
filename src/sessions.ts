@@ -5,7 +5,7 @@ import * as agent from "./agent.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import * as checkpoints from "./checkpoints.ts";
-import { applySystemPrompt, makeRefresh, profileConfig, profileDir, profileName } from "./profiles.ts";
+import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName } from "./profiles.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -140,6 +140,7 @@ export async function runSessionTurn(
       credentials,
       effort,
       refresh,
+      prompt: makePrompts(args, session),
       contextWarn: contextWarn(args, session),
       signal,
       stats: hooks.stats,
@@ -174,7 +175,6 @@ export async function undoProfile(args: Args, session: Session): Promise<string>
 
 /** Replace the session's messages, saving them if the session is already on disk. */
 export async function replaceMessages(args: Args, session: Session, authMode: string, messages: Message[]): Promise<void> {
-  delete session.room; // the other agents' conversations no longer match
   if (session.updated_at === null) {
     session.messages = messages;
     return;

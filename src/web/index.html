@@ -248,6 +248,9 @@ body.busy .uacts { display: none; }
 .tool pre { margin: 0; padding: 11px 14px; border-top: 1px solid var(--border); font: 12.5px/1.55 var(--mono);
   white-space: pre-wrap; word-break: break-all; max-height: 420px; overflow: auto; background: var(--code); }
 .tool pre.out { background: var(--term); color: var(--term-text); border-top-color: var(--term); scrollbar-color: #44444c transparent; }
+.tool > .sub { margin: 0; padding: 4px 14px 6px 16px; border-top: 1px solid var(--border); background: var(--bg);
+  border-left: 3px solid var(--accent-soft); font-size: 14.5px; }
+.tool > .sub > .who:first-child { display: none; }
 .tool .ask { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--border);
   font-size: 14px; background: var(--accent-soft); }
 .tool .ask button { border: 1px solid var(--border-strong); border-radius: 7px; padding: 3px 14px; background: var(--raised); font-size: 13.5px; font-weight: 550; }
@@ -381,7 +384,7 @@ const token = sessionStorage.getItem("hollow-token") || "";
 if (location.pathname.startsWith("/_safe/")) document.body.classList.add("safe-mode");
 
 let state = null;
-let live = null;   // the turn being streamed: {box, textEl, buf, tool, thinking}
+let live = null;   // the turn being streamed: {box, textEl, buf, tool, thinking, tasks: {id: the same for a sub-agent}}
 let busy = false;
 let turnError = null;  // shown again after the transcript is rebuilt at the end of the turn
 let profileChange = null;  // the files the last turn changed in the profile, shown until the next turn
@@ -589,8 +592,8 @@ function addSpeaker(name, parent = transcript) {
 
 function toolDetail(call) {
   const fn = call.function || {};
-  if (fn.name === "bash") {
-    try { return JSON.parse(fn.arguments || "{}").command || ""; } catch { /* fall through */ }
+  if (fn.name === "bash" || fn.name === "task") {
+    try { const args = JSON.parse(fn.arguments || "{}"); return (fn.name === "bash" ? args.command : args.prompt) || ""; } catch { /* fall through */ }
   }
   return fn.arguments || "";
 }
@@ -606,14 +609,14 @@ function addTool(name, detail, parent = transcript) {
   return box;
 }
 function setToolRunning(box) {
-  const status = box.querySelector(".status");
+  const status = box.querySelector(":scope > summary .status");
   status.className = "status";
   status.replaceChildren(el("span", "spin"));
   box.classList.add("running");
 }
 function setToolResult(box, result) {
   box.classList.remove("running");
-  const status = box.querySelector(".status");
+  const status = box.querySelector(":scope > summary .status");
   const code = /\[exit_code=(\d+)\]\s*$/.exec(result);
   if (result.startsWith("[denied by user]")) { status.className = "status bad"; status.textContent = "denied"; }
   else if (result.startsWith("[not run")) { status.className = "status"; status.textContent = "not run"; }
@@ -623,7 +626,7 @@ function setToolResult(box, result) {
     status.className = ok ? "status ok" : "status bad";
     status.textContent = ok ? "✓" : `exit ${code[1]}`;
   } else { status.className = "status ok"; status.textContent = "✓"; }
-  box.querySelector("pre.out")?.remove();
+  box.querySelector(":scope > pre.out")?.remove();
   box.append(el("pre", "out", result.replace(/\n?\[exit_code=0\]\s*$/, "") || "(no output)"));
 }
 
@@ -645,28 +648,45 @@ function render() {
     transcript.append(empty);
     return;
   }
+  renderMessages(messages, transcript);
+}
+
+/** A sub-agent's work, inside the tool call that ran it (hollow's task, claude's Task). */
+function addSubagent(box, messages) {
+  const sub = el("div", "sub");
+  const out = box.querySelector(":scope > pre.out");  // the report comes after the work
+  if (out) out.before(sub); else box.append(sub);
+  renderMessages(messages, sub, true);
+  return sub;
+}
+function renderMessages(messages, parent, nested = false) {
   const tools = {};
-  let speaking = null;  // who the last reply was from; a new name gets a header
+  let speaking = nested ? "hollow" : null;  // who the last reply was from; a new name gets a header
   for (const message of messages) {
     const content = typeof message.content === "string" ? message.content : message.content ? JSON.stringify(message.content) : "";
     if (message.role === "user") {
-      addUser(content, transcript, message.index ?? null);
+      addUser(content, parent, nested ? null : message.index ?? null);
       speaking = null;
     } else if (message.role === "assistant") {
       const name = message.speaker || "hollow";
-      if (name !== speaking) addSpeaker(name);
+      if (name !== speaking) addSpeaker(name, parent);
       speaking = name;
-      for (const item of message.activity || []) setToolResult(addTool(item.name, item.detail), item.result);
+      for (const item of message.activity || []) {
+        const box = addTool(item.name, item.detail, parent);
+        setToolResult(box, item.result);
+        if (item.subagent?.length) addSubagent(box, item.subagent);
+      }
       const stopped = /\n?\[hollow: [^\]]*stopped early[^\]]*\]$/.exec(content);
       const body = stopped ? content.slice(0, stopped.index) : content;
-      if (body.startsWith("[hollow:")) addNotice(body.replace(/^\[hollow:\s*|\]$/g, ""));
-      else if (body) addMarkdown(body);
-      if (stopped) addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""));
+      if (body.startsWith("[hollow:")) addNotice(body.replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
+      else if (body) addMarkdown(body, parent);
+      if (stopped) addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
       for (const call of message.tool_calls || []) {
-        tools[call.id] = addTool(call.function?.name || "?", toolDetail(call));
+        tools[call.id] = addTool(call.function?.name || "?", toolDetail(call), parent);
       }
     } else if (message.role === "tool" && tools[message.tool_call_id]) {
       setToolResult(tools[message.tool_call_id], content);
+      if (message.subagent?.length) addSubagent(tools[message.tool_call_id], message.subagent);
     }
   }
 }
@@ -684,11 +704,22 @@ function thinking(on) {
     live.thinking = null;
   }
 }
-let renderQueued = false;
-function flushText() {
-  renderQueued = false;
-  if (!live?.textEl) return;
-  keepBottom(() => { live.textEl.innerHTML = markdown(live.buf); });
+/** Where an event goes: the turn itself, or the sub-agent it names. */
+function scope(event) {
+  if (!live) return null;
+  return event.task ? live.tasks[event.task] || null : live;
+}
+function newScope(box) { return { box, textEl: null, buf: "", tool: null, thinking: null, queued: false }; }
+function flushText(ctx) {
+  ctx.queued = false;
+  if (!ctx.textEl) return;
+  keepBottom(() => { ctx.textEl.innerHTML = markdown(ctx.buf); });
+}
+function endText(ctx) {
+  if (!ctx.textEl) return;
+  flushText(ctx);
+  ctx.textEl.classList.remove("cursor");
+  ctx.textEl = null;
 }
 function liveAppend(fn) {
   keepBottom(() => {
@@ -712,7 +743,7 @@ function onEvent(event) {
           row?.remove();
         }
         addUser(event.text).classList.add("enter");
-        live = { box: el("div", "live"), textEl: null, buf: "", tool: null, thinking: null };
+        live = { ...newScope(el("div", "live")), tasks: {} };
         transcript.append(live.box);
         thinking(true);
       });
@@ -720,37 +751,68 @@ function onEvent(event) {
       break;
     case "speaker":
       if (!live) break;
-      if (live.textEl) { flushText(); live.textEl.classList.remove("cursor"); live.textEl = null; }
+      endText(live);
       liveAppend(() => addSpeaker(event.name, live.box));
       break;
-    case "text":
-      if (!live) break;
-      if (!live.textEl) liveAppend(() => { live.textEl = addMarkdown("", live.box); live.textEl.classList.add("cursor"); live.buf = ""; });
+    case "task_start": {
+      // a sub-agent starts: it is shown inside the tool call that ran it, open while it works
+      const ctx = scope(event);
+      if (!ctx) break;
+      endText(ctx);
+      const host = ctx.tool || ctx.box;
+      const sub = el("div", "sub");
+      liveAppend(() => { host.append(sub); if (ctx.tool) ctx.tool.open = true; });
+      live.tasks[event.id] = newScope(sub);
+      break;
+    }
+    case "task_end": {
+      const ctx = scope(event);
+      if (ctx) endText(ctx);
+      if (live) delete live.tasks[event.task];
+      break;
+    }
+    case "text": {
+      const ctx = scope(event);
+      if (!ctx) break;
+      if (!ctx.textEl) liveAppend(() => { ctx.textEl = addMarkdown("", ctx.box); ctx.textEl.classList.add("cursor"); ctx.buf = ""; });
       thinking(false);
-      live.buf += event.text;
-      if (!renderQueued) { renderQueued = true; requestAnimationFrame(flushText); }
+      ctx.buf += event.text;
+      if (!ctx.queued) { ctx.queued = true; requestAnimationFrame(() => flushText(ctx)); }
       break;
-    case "text_end":
-      if (live?.textEl) { flushText(); live.textEl.classList.remove("cursor"); live.textEl = null; thinking(true); }
+    }
+    case "text_end": {
+      const ctx = scope(event);
+      if (ctx?.textEl) { endText(ctx); thinking(true); }
       break;
-    case "message":
-      if (live) liveAppend(() => addMarkdown(event.text, live.box));
+    }
+    case "message": {
+      const ctx = scope(event);
+      if (ctx) liveAppend(() => addMarkdown(event.text, ctx.box));
       break;
-    case "tool_call":
-      if (live) liveAppend(() => { live.tool = addTool(event.name, event.detail, live.box); setToolRunning(live.tool); });
+    }
+    case "tool_call": {
+      const ctx = scope(event);
+      if (ctx) liveAppend(() => { ctx.tool = addTool(event.name, event.detail, ctx.box); setToolRunning(ctx.tool); });
       break;
-    case "confirm":
-      if (live?.tool) showAsk(live.tool, event.id);
+    }
+    case "confirm": {
+      const ctx = scope(event);
+      if (ctx?.tool) showAsk(ctx.tool, event.id);
       break;
+    }
     case "confirmed":
       transcript.querySelectorAll(`.ask[data-id="${event.id}"]`).forEach((n) => n.remove());
       break;
-    case "tool_result":
-      if (live?.tool) { setToolResult(live.tool, event.result); live.tool = null; }
+    case "tool_result": {
+      const ctx = scope(event);
+      if (ctx?.tool) { setToolResult(ctx.tool, event.result); ctx.tool = null; }
       break;
-    case "notice":
-      if (live) liveAppend(() => addNotice(event.text, false, live.box));
+    }
+    case "notice": {
+      const ctx = scope(event);
+      if (ctx) liveAppend(() => addNotice(event.text, false, ctx.box));
       break;
+    }
     case "profile_changed":
       profileChange = event.files;
       if (live) liveAppend(() => addProfileChange(event.files, live.box));

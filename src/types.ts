@@ -15,6 +15,7 @@ export interface Message {
   usage?: { input_tokens?: number };
   speaker?: string; // in a group chat: which agent wrote an assistant message (absent: hollow itself)
   activity?: ToolActivity[]; // what another agent's tools did while it wrote this message
+  subagent?: Message[]; // on a task's tool message: what the sub-agent did, for display
   [key: string]: unknown;
 }
 
@@ -23,6 +24,7 @@ export interface ToolActivity {
   name: string;
   detail: string;
   result: string;
+  subagent?: Message[]; // a sub-agent this call ran (claude's Task tool), for display
 }
 
 export interface ToolSpec {
@@ -58,10 +60,9 @@ export interface Session {
   [key: string]: unknown;
 }
 
-/** Group chat state: who answers by default, and each other agent's own conversation. */
+/** Group chat state. The other agents keep no conversation of their own: session.messages is the record. */
 export interface Room {
   last: string; // the agent the user addressed last
-  agents: Record<string, { conversation: string | null; seen: number }>; // seen: messages it already knows
 }
 
 export type TextCallback = (text: string) => void;

@@ -138,10 +138,10 @@ export class Hub {
   }
 
   /** Wait until a page answers (or the turn is stopped). */
-  askConfirm(signal?: AbortSignal): Promise<boolean> {
+  askConfirm(signal?: AbortSignal, task: string | null = null): Promise<boolean> {
     const id = crypto.randomBytes(8).toString("hex");
     this.confirmId = id;
-    this.emit("confirm", { id });
+    this.emit("confirm", task === null ? { id } : { id, task });
     return new Promise<boolean>((resolve, reject) => {
       const onAbort = () => {
         this.answer = null;
@@ -168,44 +168,60 @@ export class Hub {
   }
 }
 
-/** ui.Frontend that turns a turn's output into events for the page. */
-export class WebFrontend implements ui.Frontend {
+/** ui.Frontend that turns a turn's output into events for the page. Inside a sub-agent, events carry its id. */
+export class WebFrontend implements ui.Subagent {
   hub: Hub;
+  task: string | null;
 
-  constructor(hub: Hub) {
+  constructor(hub: Hub, task: string | null = null) {
     this.hub = hub;
+    this.task = task;
+  }
+
+  private emit(type: string, data: Record<string, unknown> = {}): void {
+    this.hub.emit(type, this.task === null ? data : { ...data, task: this.task });
   }
 
   text(chunk: string): void {
-    this.hub.emit("text", { text: chunk });
+    this.emit("text", { text: chunk });
   }
 
   textEnd(): void {
-    this.hub.emit("text_end");
+    this.emit("text_end");
   }
 
   message(content: string): void {
-    this.hub.emit("message", { text: content });
+    this.emit("message", { text: content });
   }
 
   toolCall(name: string, detail: string): void {
-    this.hub.emit("tool_call", { name, detail });
+    this.emit("tool_call", { name, detail });
   }
 
   confirm(signal?: AbortSignal): Promise<boolean> {
-    return this.hub.askConfirm(signal);
+    return this.hub.askConfirm(signal, this.task);
   }
 
   toolResult(name: string, result: string): void {
-    this.hub.emit("tool_result", { name, result });
+    this.emit("tool_result", { name, result });
   }
 
   notice(text: string): void {
-    this.hub.emit("notice", { text });
+    this.emit("notice", { text });
   }
 
   speaker(name: string): void {
-    this.hub.emit("speaker", { name });
+    this.emit("speaker", { name });
+  }
+
+  subagent(title: string): ui.Subagent {
+    const id = crypto.randomBytes(6).toString("hex");
+    this.emit("task_start", { id, title });
+    return new WebFrontend(this.hub, id);
+  }
+
+  close(): void {
+    if (this.task !== null) this.emit("task_end");
   }
 }
 
@@ -221,7 +237,7 @@ export function sessionSummary(session: Session): Record<string, unknown> {
 /** What the page shows of a stored message: no opaque reasoning items, plus its index in the session. */
 export function visibleMessage(message: Message, index?: number): Record<string, unknown> {
   const shown: Record<string, unknown> = {};
-  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity"]) {
+  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity", "subagent"]) {
     if (key in message) shown[key] = message[key];
   }
   if (index !== undefined) shown.index = index;

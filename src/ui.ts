@@ -17,6 +17,51 @@ export interface Frontend {
   toolResult(name: string, result: string): void;
   notice(text: string): void; // a status line from the harness
   speaker?(name: string, first: boolean): void; // group chat: this agent speaks next (first: it answers the user)
+  /**
+   * A sub-agent starts (hollow's task tool, or a sub-agent another agent's CLI runs). Everything it does goes
+   * to the front end returned, so the user can watch it, until close(). See subagent() for front ends without it.
+   */
+  subagent?(title: string): Subagent;
+}
+
+export interface Subagent extends Frontend {
+  close(): void;
+}
+
+/** A sub-agent's front end: the parent's own, or one that marks its tool calls as the task's. */
+export function subagent(parent: Frontend, title: string): Subagent {
+  return parent.subagent?.(title) ?? new MarkedTask(parent);
+}
+
+/** For a front end that can't nest: the sub-agent's tool calls and notices, marked; its text left out. */
+class MarkedTask implements Subagent {
+  parent: Frontend;
+  constructor(parent: Frontend) {
+    this.parent = parent;
+  }
+  text(): void {}
+  textEnd(): void {}
+  message(): void {}
+  toolCall(name: string, detail: string): void {
+    this.parent.toolCall(`task › ${name}`, detail);
+  }
+  confirm(signal?: AbortSignal): Promise<boolean> {
+    return this.parent.confirm(signal);
+  }
+  toolResult(name: string, result: string): void {
+    this.parent.toolResult(`task › ${name}`, result);
+  }
+  notice(text: string): void {
+    this.parent.notice(`task: ${text}`);
+  }
+  close(): void {}
+}
+
+/** One line of a title, cut to fit a header. */
+export function shortTitle(text: string, width = 80): string {
+  const line = text.split(/\s+/).filter(Boolean).join(" ");
+  const chars = Array.from(line);
+  return chars.length <= width ? line : chars.slice(0, width - 1).join("") + "…";
 }
 
 /** Where printing goes. Tests swap these to capture output. */
@@ -96,12 +141,71 @@ export class Console implements Frontend {
   speaker(name: string, first: boolean): void {
     if (name !== "hollow" || !first) eprint(`\n── ${name} ──`);
   }
+
+  subagent(title: string): Subagent {
+    eprint(`\n┌─ task: ${shortTitle(title)}`);
+    return new ConsoleTask(this);
+  }
+}
+
+/** A sub-agent on the terminal: its text as it comes, its tool calls marked as the task's. */
+class ConsoleTask implements Subagent {
+  parent: Console;
+  constructor(parent: Console) {
+    this.parent = parent;
+  }
+  text(chunk: string): void {
+    this.parent.text(chunk);
+  }
+  textEnd(): void {
+    this.parent.textEnd();
+  }
+  message(content: string): void {
+    this.parent.message(content);
+  }
+  toolCall(name: string, detail: string): void {
+    this.parent.toolCall(`task › ${name}`, detail);
+  }
+  confirm(): Promise<boolean> {
+    return this.parent.confirm();
+  }
+  toolResult(name: string, result: string): void {
+    this.parent.toolResult(name, result);
+  }
+  notice(text: string): void {
+    this.parent.notice(`task: ${text}`);
+  }
+  subagent(title: string): Subagent {
+    return this.parent.subagent(title);
+  }
+  close(): void {
+    eprint("└─ task done");
+  }
 }
 
 /** --json: every event as one JSON object per line on stdout, for scripts. */
-export class JsonLines implements Frontend {
+export class JsonLines implements Subagent {
+  /** Inside a sub-agent: its id, added to every event. */
+  task: string | null;
+  private counter: { next: number };
+
+  constructor(task: string | null = null, counter = { next: 1 }) {
+    this.task = task;
+    this.counter = counter;
+  }
+
   emit(type: string, data: Record<string, unknown> = {}): void {
-    stdio.out(JSON.stringify({ type, ...data }) + "\n");
+    stdio.out(JSON.stringify(this.task === null ? { type, ...data } : { type, ...data, task: this.task }) + "\n");
+  }
+
+  subagent(title: string): Subagent {
+    const id = `t${this.counter.next++}`;
+    this.emit("task_start", { id, title });
+    return new JsonLines(id, this.counter);
+  }
+
+  close(): void {
+    if (this.task !== null) this.emit("task_end");
   }
 
   text(chunk: string): void {

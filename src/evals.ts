@@ -14,7 +14,7 @@ import { interrupt, isInterrupt } from "./abort.ts";
 import * as agent from "./agent.ts";
 import * as llm from "./llm.ts";
 import type * as oauth from "./oauth.ts";
-import { loadSystemPrompt, makeRefresh, PROFILE_NAME } from "./profiles.ts";
+import { loadSystemPrompt, makePrompts, makeRefresh, PROFILE_NAME } from "./profiles.ts";
 import { authModeOf, contextWarn, sessionEffort, sessionModel } from "./sessions.ts";
 import { newSession, writeJson } from "./storage.ts";
 import { runBash } from "./tools.ts";
@@ -126,6 +126,7 @@ async function runOne(
           timeout: args.timeout,
           credentials,
           refresh: makeRefresh(profileArgs, session),
+          prompt: makePrompts(profileArgs, session),
           contextWarn: contextWarn(profileArgs, session),
           signal,
           cwd: work,

@@ -6,13 +6,19 @@ import * as agent from "../src/agent.ts";
 import * as context from "../src/context.ts";
 import * as llm from "../src/llm.ts";
 import * as oauth from "../src/oauth.ts";
-import { FALLBACK_PROMPT } from "../src/profiles.ts";
+import { FALLBACK_PROMPT, renderTemplate } from "../src/profiles.ts";
 import * as tools from "../src/tools.ts";
 import type { Message } from "../src/types.ts";
 import * as ui from "../src/ui.ts";
 import { capture, chatJson, fakeChat, fakeServer, sse, toolCall } from "./helpers.ts";
 
-const opts = { baseUrl: "http://example.invalid/v1", apiKey: "test", model: "test-model" };
+const PROMPTS: Record<string, string> = {
+  subagent: "You are a sub-agent.",
+  recovery: "[hollow] Your conversation no longer fits.\n\n{{index}}",
+  "context-warn": "[context is ~{{tokens}} tokens]",
+};
+const prompt = (name: string, vars: Record<string, string> = {}) => renderTemplate(PROMPTS[name] ?? "", vars);
+const opts = { baseUrl: "http://example.invalid/v1", apiKey: "test", model: "test-model", prompt };
 
 async function* linesOf(text: string): AsyncGenerator<string> {
   for (const line of text.split("\n")) yield line.replace(/\r$/, "");
@@ -122,10 +128,16 @@ test("task: a sub-agent with a fresh context reports back; its tool calls are sh
   assert.equal(calls.length, 4);
   assert.deepEqual(calls[1].messages.map((m) => m.role), ["system", "user"]);
   assert.equal(calls[1].messages[1].content, "find it");
+  assert.equal(calls[1].messages[0].content, "sys\n\nYou are a sub-agent.");
   assert.equal(messages[3].content, "Report: found-it");
   assert.equal(messages.at(-1)!.content, "Done: Report: found-it");
-  assert.match(err, /\[task › bash\] echo found-it/);
-  assert.equal(out, "Done: Report: found-it\n"); // the sub-agent's own text is not printed
+  // the user watches the sub-agent: its tool calls and its own text
+  assert.match(err, /┌─ task: find it\n\n\[task › bash\] echo found-it[\s\S]*└─ task done/);
+  assert.equal(out, "Report: found-it\nDone: Report: found-it\n");
+  // and its work is kept on the task's result, for display only
+  assert.deepEqual(messages[3].subagent!.map((m) => m.role), ["assistant", "tool", "assistant"]);
+  assert.equal(messages[3].subagent![2].content, "Report: found-it");
+  assert.ok(agent.modelView(messages).every((m) => !("subagent" in m)));
   assert.deepEqual(stats, { steps: 4, toolCalls: 2, inputTokens: 0 });
 });
 
@@ -358,10 +370,11 @@ test("context: the agent edits its live messages", async (t) => {
   assert.match(messages[5].content!, /set message 3/);
 });
 
-test("context: footer warns when the context is large", () => {
+test("context: footer warns when the context is large, in the profile's words", () => {
   const messages = [{ role: "user", content: "x".repeat(400) }];
-  assert.equal(agent.contextFooter(messages, undefined, 1000), "");
-  assert.match(agent.contextFooter(messages, undefined, 50), /~100 tokens/);
-  assert.match(agent.contextFooter(messages, 5000, 1000), /~5,000 tokens/);
-  assert.equal(agent.contextFooter(messages, 5000, 0), "");
+  assert.equal(agent.contextFooter(messages, undefined, 1000, prompt), "");
+  assert.equal(agent.contextFooter(messages, undefined, 50, prompt), "\n[context is ~100 tokens]");
+  assert.match(agent.contextFooter(messages, 5000, 1000, prompt), /~5,000 tokens/);
+  assert.equal(agent.contextFooter(messages, 5000, 0, prompt), "");
+  assert.equal(agent.contextFooter(messages, 5000, 1000), ""); // no prompts/context-warn.md: nothing is added
 });

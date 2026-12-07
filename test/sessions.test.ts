@@ -27,11 +27,17 @@ test("the bundled default profile prompt", async (t) => {
   delete process.env.HOLLOW_PROFILES_DIR;
   const bundled = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
   const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
-  assert.ok(prompt.startsWith(fs.readFileSync(path.join(bundled, "PROMPT.md"), "utf8").trim() + '\n\n[hollow] Profile "default"'));
-  assert.ok(prompt.includes(bundled));
+  assert.ok(prompt.startsWith("You are hollow"));
+  assert.ok(prompt.includes(`profile "default" at ${bundled}`));
   assert.ok(prompt.includes(path.join(profiles.WEB_DIR, "API.md")));
+  assert.doesNotMatch(prompt, /\{\{(profile|core_dir|web_dir|node_version|profile_errors)\}\}/);
   assert.doesNotMatch(prompt, /Fix these profile errors/);
-  assert.ok(prompt.length < 4000, `prompt is ${prompt.length} chars`);
+  assert.ok(prompt.length < 6000, `prompt is ${prompt.length} chars`);
+  for (const name of ["subagent", "recovery", "context-warn", "room"]) {
+    assert.ok(profiles.profilePrompt(bundled, name, { index: "I", tokens: "1", name: "claude", others: "hollow" }), name);
+  }
+  assert.match(profiles.profilePrompt(bundled, "recovery", { index: "THE INDEX" }), /THE INDEX$/);
+  assert.equal(profiles.profilePrompt(bundled, "missing"), "");
   const { specs, errors } = await tools.loadTools(bundled);
   assert.deepEqual(errors, []);
   assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "write"]);
@@ -173,13 +179,13 @@ test("profile config.json sets model and effort", async (t) => {
   assert.equal(calls.at(-1)!.options.model, "explicit");
   assert.equal(storage.loadSession(directory).profile, "coder");
   fs.writeFileSync(path.join(profile, "config.json"), "{bad");
-  assert.match(await profiles.loadSystemPrompt(cli.parseArgs(["--profile", "coder"])), /config\.json/);
+  assert.match(await profiles.loadSystemPrompt(cli.parseArgs(["--profile", "coder"])), /Fix these profile errors:\n- config\.json/);
 });
 
 test("REPL: list, create and switch profiles", async (t) => {
   const { profilesDir, directory, run } = setup(t);
   fs.mkdirSync(path.join(profilesDir, "default"), { recursive: true });
-  fs.writeFileSync(path.join(profilesDir, "default", "PROMPT.md"), "general");
+  fs.writeFileSync(path.join(profilesDir, "default", "PROMPT.md"), "general in {{profile}}");
   const calls = fakeChat(t, { content: "ok" });
   scriptLines(t, ["/profile new research", "/profile", "/profile default", "/profile missing", "/profile research", "hi", "/quit"]);
   const { code, out, err } = await run();
@@ -187,8 +193,8 @@ test("REPL: list, create and switch profiles", async (t) => {
   assert.match(err, /\[created profile research from default\]/);
   assert.match(out, /\* research/);
   assert.match(err, /not found/);
-  assert.equal(fs.readFileSync(path.join(profilesDir, "research", "PROMPT.md"), "utf8"), "general");
-  assert.match(calls.at(-1)!.messages[0].content!, /Profile "research"/);
+  assert.equal(fs.readFileSync(path.join(profilesDir, "research", "PROMPT.md"), "utf8"), "general in {{profile}}");
+  assert.equal(calls.at(-1)!.messages[0].content, "general in research");
   assert.equal(storage.loadSession(directory).profile, "research");
 });
 
@@ -303,8 +309,8 @@ test("prompt file and direct override precedence", async (t) => {
   const flagFile = path.join(root, "flag.md");
   fs.writeFileSync(flagFile, "flag file\n");
   setEnv(t, { HOLLOW_PROMPT_FILE: envFile });
-  assert.ok((await profiles.loadSystemPrompt(cli.parseArgs([]))).startsWith("environment file\n\n[hollow]"));
-  assert.ok((await profiles.loadSystemPrompt(cli.parseArgs(["--prompt-file", flagFile]))).startsWith("flag file\n\n[hollow]"));
+  assert.equal(await profiles.loadSystemPrompt(cli.parseArgs([])), "environment file"); // nothing added to it
+  assert.equal(await profiles.loadSystemPrompt(cli.parseArgs(["--prompt-file", flagFile])), "flag file");
   const missing = ["--prompt-file", path.join(root, "missing.md")];
   process.env.HOLLOW_SYSTEM_PROMPT = "from environment";
   assert.equal(await profiles.loadSystemPrompt(cli.parseArgs(missing)), "from environment");
