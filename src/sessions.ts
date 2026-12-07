@@ -4,7 +4,8 @@ import { isInterrupt } from "./abort.ts";
 import * as agent from "./agent.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
-import { applySystemPrompt, makeRefresh, profileConfig, profileName } from "./profiles.ts";
+import * as checkpoints from "./checkpoints.ts";
+import { applySystemPrompt, makeRefresh, profileConfig, profileDir, profileName } from "./profiles.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -80,6 +81,35 @@ export function authModeOf(credentials: oauth.Credentials | null): string {
   return credentials ? "oauth" : "api-key";
 }
 
+export interface TurnHooks {
+  /** Called after the turn if it changed the profile's files. */
+  onProfileChange?: (changes: checkpoints.Change[]) => void;
+  /** Start from the session's first `from` messages instead of all of them (edit and re-run a message). */
+  from?: number;
+  /** Filled in with the turn's counts. */
+  stats?: agent.TurnStats;
+}
+
+/** Save the profile before a turn, so its changes can be shown and undone. Failures only warn. */
+function checkpointProfile(args: Args, session: Session, label: string): { dir: string; snapshot: checkpoints.Snapshot } | null {
+  try {
+    const dir = profileDir(args, session);
+    const name = profileName(args, session);
+    return { dir, snapshot: checkpoints.checkpoint(args.profilesDir, name, dir, label) };
+  } catch (error) {
+    ui.current().notice(`could not checkpoint the profile: ${errorText(error)}`);
+    return null;
+  }
+}
+
+function reportProfileChanges(saved: ReturnType<typeof checkpointProfile>, hooks: TurnHooks): void {
+  if (!saved) return;
+  const changes = checkpoints.changesSince(saved.snapshot, saved.dir);
+  if (!changes.length) return;
+  ui.current().notice(`profile changed: ${checkpoints.describeChanges(changes)} (/diff to review, /undo to revert)`);
+  hooks.onProfileChange?.(changes);
+}
+
 /** Run a turn and save it. A turn that fails after the model made progress is saved too. */
 export async function runSessionTurn(
   args: Args,
@@ -87,14 +117,17 @@ export async function runSessionTurn(
   credentials: oauth.Credentials | null,
   userInput: string,
   signal?: AbortSignal,
+  hooks: TurnHooks = {},
 ): Promise<void> {
   const authMode = authModeOf(credentials);
   const model = sessionModel(args, authMode, session);
   const effort = sessionEffort(args, session);
   const refresh = makeRefresh(args, session);
-  const messages: Message[] = [...session.messages];
+  const base = hooks.from === undefined ? session.messages : session.messages.slice(0, hooks.from);
+  const messages: Message[] = [...base];
   const profile = profileName(args, session);
   const save = () => saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile);
+  const saved = checkpointProfile(args, session, `before: ${userInput.split(/\s+/).join(" ").slice(0, 60)}`);
   try {
     await agent.runTurn(messages, userInput, {
       baseUrl: args.baseUrl || llm.DEFAULT_BASE_URL,
@@ -108,16 +141,34 @@ export async function runSessionTurn(
       refresh,
       contextWarn: contextWarn(args, session),
       signal,
+      stats: hooks.stats,
     });
   } catch (error) {
-    if (JSON.stringify(messages) !== JSON.stringify(session.messages)) {
+    reportProfileChanges(saved, hooks);
+    if (JSON.stringify(messages) !== JSON.stringify(base)) {
       await save(); // the model made progress: keep it
       const reason = isInterrupt(error) ? "interrupted" : errorText(error);
       ui.current().notice(`turn stopped (${reason}); progress saved. Say 'continue' to pick up.`);
     }
     throw error;
   }
+  reportProfileChanges(saved, hooks);
   await save();
+}
+
+/** /diff: what /undo would revert, as unified diffs. */
+export function profileDiffText(args: Args, session: Session): string {
+  const result = checkpoints.profileDiff(args.profilesDir, profileName(args, session), profileDir(args, session));
+  if (!result.snapshot) return "No profile changes to show.";
+  return `Profile changes since ${result.snapshot.created} (${result.snapshot.label}):\n\n` + result.files.map((file) => file.diff).join("\n");
+}
+
+/** /undo: put the profile back to the newest snapshot that differs from it. */
+export async function undoProfile(args: Args, session: Session): Promise<string> {
+  const result = checkpoints.undo(args.profilesDir, profileName(args, session), profileDir(args, session));
+  if (!result) return "Nothing to undo: the profile matches every saved snapshot.";
+  await applySystemPrompt(args, session); // PROMPT.md or tools may have changed back
+  return `Reverted ${checkpoints.describeChanges(result.changes)} (back to ${result.snapshot.created}, ${result.snapshot.label}).`;
 }
 
 /** Replace the session's messages, saving them if the session is already on disk. */

@@ -85,12 +85,15 @@ function integer(args: ToolArgs, key: string): number {
   return value;
 }
 
-function editable(messages: Message[], index: number): void {
-  const limit = frozenFrom(messages);
+function editable(messages: Message[], index: number, limit = frozenFrom(messages)): void {
   if (!(index >= 1 && index < limit)) throw new Error(`index ${index} is not editable (editable: 1..${limit - 1})`);
 }
 
-export function apply(messages: Message[], args: ToolArgs): string {
+/**
+ * Run one context action. limit is the first index that can't be changed: by default the current step's
+ * messages are frozen; between steps (context recovery) everything after the system message is editable.
+ */
+export function apply(messages: Message[], args: ToolArgs, limit?: number): string {
   const action = args.action;
   if (action === "list") return describe(messages);
   if (action === "show") {
@@ -107,7 +110,7 @@ export function apply(messages: Message[], args: ToolArgs): string {
   }
   if (action === "set") {
     const index = integer(args, "index");
-    editable(messages, index);
+    editable(messages, index, limit);
     const content = args.content;
     if (typeof content !== "string") throw new Error("'content' must be a string");
     const before = messageChars(messages[index]);
@@ -120,8 +123,8 @@ export function apply(messages: Message[], args: ToolArgs): string {
     const start = integer(args, "start");
     const end = integer(args, "end");
     if (start > end) throw new Error("start must be <= end");
-    editable(messages, start);
-    editable(messages, end);
+    editable(messages, start, limit);
+    editable(messages, end, limit);
     const span = messages.slice(start, end + 1);
     const called = new Set(span.flatMap((message) => (message.tool_calls ?? []).map((call) => call.id)));
     const answered = new Set(span.filter((message) => message.role === "tool").map((message) => String(message.tool_call_id)));
@@ -146,10 +149,10 @@ export function apply(messages: Message[], args: ToolArgs): string {
   throw new Error(`unknown action '${String(action)}'`);
 }
 
-export function makeHandler(messages: Message[]): (args: ToolArgs) => string {
+export function makeHandler(messages: Message[], unfrozen = false): (args: ToolArgs) => string {
   return (args) => {
     try {
-      return apply(messages, args);
+      return apply(messages, args, unfrozen ? messages.length : undefined);
     } catch (error) {
       return `[error] ${errorText(error)}`;
     }

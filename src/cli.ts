@@ -12,8 +12,10 @@ import {
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
+import * as ui from "./ui.ts";
 import { eprint, print } from "./ui.ts";
 import { WebApp } from "./web.ts";
+import { runEvals } from "./evals.ts";
 
 export function loadDotenv(file = ".env"): void {
   let text: string;
@@ -33,6 +35,31 @@ export function loadDotenv(file = ".env"): void {
 }
 
 export class UsageError extends Error {}
+
+/** Input piped or redirected into hollow (not a terminal, not /dev/null), or null. Tests replace it. */
+export const io = { readStdin: readPipedStdin };
+
+async function readPipedStdin(): Promise<string | null> {
+  let stat: fs.Stats;
+  try {
+    stat = fs.fstatSync(0);
+  } catch {
+    return null;
+  }
+  if (!stat.isFIFO() && !stat.isFile()) return null;
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The one-shot prompt: the words given, with piped input attached (or piped input alone). */
+export function combinePrompt(words: string[], piped: string | null): string {
+  const prompt = words.join(" ");
+  const input = piped?.replace(/\s+$/, "") ?? "";
+  if (!input.trim()) return prompt;
+  if (!prompt.trim()) return input;
+  return `${prompt}\n\n<stdin>\n${input}\n</stdin>`;
+}
 
 type Kind = "string" | "int" | "flag" | "choice" | "optional";
 interface Option {
@@ -65,12 +92,18 @@ const OPTIONS: Option[] = [
     help: `Remind the model to prune its context above this many tokens (default ${agent.DEFAULT_CONTEXT_WARN}, 0 = never)`,
   },
   { flags: ["--confirm"], key: "confirm", kind: "flag", help: "Ask before running each bash command" },
+  { flags: ["--json"], key: "json", kind: "flag", help: "Print the turn as JSON lines on stdout (needs a prompt or piped input)" },
   { flags: ["--web"], key: "web", kind: "flag", help: "Open the browser UI instead of the terminal REPL" },
   { flags: ["--port"], key: "port", kind: "int", help: "Port for --web (default 8765, falling back to a free one; 0 = any free port)" },
   { flags: ["--no-browser"], key: "noBrowser", kind: "flag", help: "With --web, print the URL without opening a browser" },
   { flags: ["--resume"], key: "resume", kind: "optional", exclusive: true, help: "Resume by ID, unique prefix, or latest" },
   { flags: ["--continue", "-c"], key: "resume", kind: "flag", value: "", exclusive: true, help: "Resume the latest session" },
   { flags: ["--sessions"], key: "sessions", kind: "flag", exclusive: true, help: "List saved sessions and exit" },
+  {
+    flags: ["--eval"], key: "eval", kind: "string", exclusive: true,
+    help: "Run the task files in this folder and report how the profile does (--profile a,b compares several)",
+  },
+  { flags: ["--repeat"], key: "repeat", kind: "int", help: "With --eval, runs per task and profile (default 1)" },
   { flags: ["--login"], key: "login", kind: "flag", exclusive: true, help: "Sign in with ChatGPT (official OAuth) and exit" },
   { flags: ["--logout"], key: "logout", kind: "flag", exclusive: true, help: "Revoke and remove saved ChatGPT OAuth credentials" },
   { flags: ["--models"], key: "models", kind: "flag", exclusive: true, help: "List available ChatGPT OAuth models and exit" },
@@ -83,7 +116,8 @@ export function helpText(): string {
     "",
     "hollow - minimal AI agent harness",
     "",
-    "  prompt                One-shot prompt (omit for the interactive REPL)",
+    "  prompt                One-shot prompt (omit for the interactive REPL). Piped input is",
+    "                        added to it, or is the prompt when none is given.",
     "",
   ];
   for (const option of OPTIONS) {
@@ -122,11 +156,14 @@ export function defaultArgs(): Args {
     timeout: 30,
     contextWarn: envInt("HOLLOW_CONTEXT_WARN"),
     confirm: false,
+    json: false,
     web: false,
     port: envInt("HOLLOW_WEB_PORT"),
     noBrowser: false,
     resume: null,
     sessions: false,
+    eval: null,
+    repeat: 1,
     login: false,
     logout: false,
     models: false,
@@ -201,7 +238,7 @@ export function selectCredentials(args: Args): oauth.Credentials | null {
 }
 
 /** One prompt from the command line: Ctrl+C stops the turn (saving progress), a second one quits. */
-async function runOnce(args: Args, shell: { session: Session }, credentials: oauth.Credentials | null) {
+async function runOnce(args: Args, shell: { session: Session }, credentials: oauth.Credentials | null, prompt: string) {
   const controller = new AbortController();
   const onSigint = () => {
     if (controller.signal.aborted) process.exit(130);
@@ -209,7 +246,18 @@ async function runOnce(args: Args, shell: { session: Session }, credentials: oau
   };
   process.on("SIGINT", onSigint);
   try {
-    await runSessionTurn(args, shell.session, credentials, args.prompt.join(" "), controller.signal);
+    if (!args.json) return await runSessionTurn(args, shell.session, credentials, prompt, controller.signal);
+    const out = new ui.JsonLines();
+    const stats = agent.newStats();
+    out.emit("turn_start", { session: shell.session.id, text: prompt });
+    try {
+      await ui.use(out, () => runSessionTurn(args, shell.session, credentials, prompt, controller.signal, { stats }));
+    } catch (error) {
+      out.emit("error", { text: isInterrupt(error) ? "interrupted" : errorText(error), stats });
+      throw error;
+    }
+    const last = shell.session.messages.at(-1);
+    out.emit("done", { session: shell.session.id, answer: last?.role === "assistant" ? (last.content ?? "") : "", stats });
   } finally {
     process.off("SIGINT", onSigint);
   }
@@ -253,12 +301,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
 
     normalizeEffort(args.effort);
+    if (args.eval !== null) {
+      if (args.prompt.length || args.web || args.json) throw new Error("--eval takes no prompt, --web or --json.");
+      return await runEvals(args, selectCredentials(args));
+    }
     if (args.web && args.prompt.length) throw new Error("--web takes no prompt: type it in the browser.");
+    if (args.web && args.json) throw new Error("--json is for one-shot prompts, not --web.");
+    if (args.json && args.confirm) throw new Error("--confirm needs someone to answer; it can't be used with --json.");
+    const prompt = args.web ? "" : combinePrompt(args.prompt, await io.readStdin());
+    if (args.json && !prompt.trim()) throw new Error("--json needs a prompt (as arguments or piped in).");
     const credentials = selectCredentials(args);
     const session = await activateSession(args, authModeOf(credentials), args.resume);
     shell = args.web ? new WebApp(args, credentials, session) : new Repl(args, credentials, session);
     showSessionId(shell.session);
-    if (args.prompt.length) await runOnce(args, shell, credentials);
+    if (prompt.trim()) await runOnce(args, shell, credentials, prompt);
     else await shell.run();
     return 0;
   } catch (error) {

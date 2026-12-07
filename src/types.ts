@@ -22,7 +22,18 @@ export interface ToolSpec {
 }
 
 export type ToolArgs = Record<string, unknown>;
-export type Handler = (args: ToolArgs) => unknown;
+/** What a tool's run(args, ctx) gets besides its arguments. */
+export interface ToolContext {
+  /** Aborts when the user stops the turn (Ctrl+C or Stop). The harness stops waiting either way. */
+  signal?: AbortSignal;
+  /** The folder the turn works in (bash commands run here). */
+  cwd: string;
+  /** Seconds a bash command may run, for tools that run commands of their own. */
+  timeout: number;
+  /** Show a progress line to the user (not sent to the model). */
+  log(text: string): void;
+}
+export type Handler = (args: ToolArgs, ctx: ToolContext) => unknown;
 export type Handlers = Record<string, Handler>;
 
 export interface Session {
@@ -67,11 +78,14 @@ export interface Args {
   timeout: number;
   contextWarn: number | null;
   confirm: boolean;
+  json: boolean;
   web: boolean;
   port: number | null;
   noBrowser: boolean;
   resume: string | null; // null: new session, "": latest, else an ID or prefix
   sessions: boolean;
+  eval: string | null; // a folder of task files
+  repeat: number;
   login: boolean;
   logout: boolean;
   models: boolean;

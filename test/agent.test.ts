@@ -101,6 +101,88 @@ test("a front end receives the turn's output instead of the terminal", async (t)
   assert.equal(ui.current(), ui.defaultConsole);
 });
 
+test("task: a sub-agent with a fresh context reports back; its tool calls are shown as the task's", async (t) => {
+  const calls = fakeChat(t, (messages, options) => {
+    const names = options.tools!.map((spec) => spec.function.name);
+    const last = messages[messages.length - 1];
+    if (messages[0].content!.includes("You are a sub-agent")) {
+      assert.deepEqual(names, ["bash", "context"]); // no nested tasks
+      if (last.role === "user") return { tool_calls: [toolCall("s1", "echo found-it")] };
+      return { content: "Report: found-it" };
+    }
+    assert.deepEqual(names, ["bash", "context", "task"]);
+    if (last.role === "user") {
+      return { tool_calls: [{ id: "t1", type: "function", function: { name: "task", arguments: '{"prompt": "find it"}' } }] };
+    }
+    return { content: "Done: " + last.content };
+  });
+  const messages = agent.buildInitialMessages("sys");
+  const stats = agent.newStats();
+  const { out, err } = await capture(() => agent.runTurn(messages, "go", { ...opts, stats }));
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[1].messages.map((m) => m.role), ["system", "user"]);
+  assert.equal(calls[1].messages[1].content, "find it");
+  assert.equal(messages[3].content, "Report: found-it");
+  assert.equal(messages.at(-1)!.content, "Done: Report: found-it");
+  assert.match(err, /\[task › bash\] echo found-it/);
+  assert.equal(out, "Done: Report: found-it\n"); // the sub-agent's own text is not printed
+  assert.deepEqual(stats, { steps: 4, toolCalls: 2, inputTokens: 0 });
+});
+
+test("task: a failing sub-agent is reported, an interrupt stops everything", async (t) => {
+  fakeChat(t, (messages) => {
+    if (messages[0].content!.includes("You are a sub-agent")) throw new Error("sub boom");
+    if (messages[messages.length - 1].role === "user") {
+      return { tool_calls: [{ id: "t1", type: "function", function: { name: "task", arguments: '{"prompt": "x"}' } }] };
+    }
+    return { content: "ok" };
+  });
+  const messages = agent.buildInitialMessages("sys");
+  await capture(() => agent.runTurn(messages, "go", opts));
+  assert.match(messages[3].content!, /sub boom/);
+});
+
+test("context overflow: the model prunes from an index of its conversation, then the turn goes on", async (t) => {
+  const big = "x".repeat(40_000);
+  const seen: string[] = [];
+  fakeChat(t, (messages, options) => {
+    const total = messages.reduce((sum, m) => sum + String(m.content ?? "").length, 0);
+    const last = messages[messages.length - 1];
+    if (String(messages[1]?.content ?? "").startsWith("[hollow] Your conversation no longer fits")) {
+      seen.push("recovery:" + options.tools!.map((spec) => spec.function.name).join(","));
+      if (last.role === "user") {
+        return { tool_calls: [{ id: "r1", type: "function", function: { name: "context", arguments: '{"action": "replace", "start": 1, "end": 2, "content": "earlier: a big file"}' } }] };
+      }
+      return { content: "Folded the big file into a note." };
+    }
+    if (total > 30_000) throw new Error('HTTP 400: {"error": {"code": "context_length_exceeded"}}');
+    seen.push("normal");
+    return { content: "answered" };
+  });
+  const messages: Message[] = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "read the file" },
+    { role: "assistant", content: big },
+  ];
+  const { err } = await capture(() => agent.runTurn(messages, "now answer", opts));
+  assert.deepEqual(seen, ["recovery:context", "recovery:context", "normal"]);
+  assert.match(err, /no longer fits/);
+  assert.match(err, /context pruned: ~10,0\d\d -> ~\d+ tokens/);
+  assert.deepEqual(messages.map((m) => m.role), ["system", "user", "user", "assistant"]);
+  assert.match(messages[1].content!, /earlier: a big file/);
+  assert.equal(messages[3].content, "answered");
+});
+
+test("context overflow: a model that prunes nothing ends the turn", async (t) => {
+  fakeChat(t, (messages) => {
+    if (String(messages[1]?.content ?? "").startsWith("[hollow] Your conversation")) return { content: "no" };
+    throw new Error("HTTP 400: This model's maximum context length is 8192 tokens");
+  });
+  const messages: Message[] = [{ role: "system", content: "sys" }];
+  await capture(() => assert.rejects(agent.runTurn(messages, "hi", opts), /nothing was pruned/));
+  assert.equal(agent.isContextOverflow(new Error("HTTP 429: rate limited")), false);
+});
+
 test("invalid tool arguments are reported to the model", async () => {
   assert.match(await tools.executeTool("bash", "{bad json", { timeout: 5, confirm: false }), /\[error\] invalid arguments/);
   assert.match(await tools.executeTool("bash", "{}", { timeout: 5, confirm: false }), /\[error\] invalid arguments/);

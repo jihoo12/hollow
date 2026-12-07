@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { Interrupted } from "../src/abort.ts";
+import * as checkpoints from "../src/checkpoints.ts";
 import * as cli from "../src/cli.ts";
 import * as profiles from "../src/profiles.ts";
 import * as repl from "../src/repl.ts";
@@ -23,11 +25,42 @@ function setup(t: TestContext) {
 test("the bundled default profile prompt", async (t) => {
   setup(t);
   delete process.env.HOLLOW_PROFILES_DIR;
+  const bundled = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
   const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
-  assert.ok(prompt.startsWith(profiles.FALLBACK_PROMPT + '\n\n[hollow] Profile "default"'));
-  assert.ok(prompt.includes(path.join(profiles.DEFAULT_PROFILES_DIR, "default")));
+  assert.ok(prompt.startsWith(fs.readFileSync(path.join(bundled, "PROMPT.md"), "utf8").trim() + '\n\n[hollow] Profile "default"'));
+  assert.ok(prompt.includes(bundled));
   assert.ok(prompt.includes(path.join(profiles.WEB_DIR, "API.md")));
-  assert.ok(prompt.length < 2200, `prompt is ${prompt.length} chars`);
+  assert.doesNotMatch(prompt, /Fix these profile errors/);
+  assert.ok(prompt.length < 4000, `prompt is ${prompt.length} chars`);
+  const { specs, errors } = await tools.loadTools(bundled);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "write"]);
+});
+
+test("a missing default profile starts as a copy of the bundled one", async (t) => {
+  const { profilesDir } = setup(t);
+  const saved = profiles.starter.dir;
+  profiles.starter.dir = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
+  t.after(() => void (profiles.starter.dir = saved));
+  await profiles.loadSystemPrompt(cli.parseArgs([]));
+  assert.ok(fs.statSync(path.join(profilesDir, "default", "tools", "edit.ts")).isFile());
+});
+
+test("file tools: read, write and edit", async (t) => {
+  const root = tempDir(t);
+  const { handlers } = await tools.loadTools(path.join(profiles.DEFAULT_PROFILES_DIR, "default"));
+  const ctx = { cwd: root, timeout: 5, log: () => {} };
+  const call = async (name: string, args: Record<string, unknown>) => String(await handlers[name](args, ctx));
+  assert.match(await call("write", { path: "sub/a.txt", content: "one\ntwo\nthree\ntwo\n" }), /created .*a\.txt \(4 lines/);
+  assert.equal(await call("read", { path: "sub/a.txt", offset: 2, limit: 2 }), "     2\ttwo\n     3\tthree\n[lines 2-3 of 4; read on with offset=4]");
+  assert.equal(await call("read", { path: "sub" }), "a.txt");
+  assert.match(await call("edit", { path: "sub/a.txt", old_text: "two", new_text: "2" }), /occurs 2 times/);
+  assert.match(await call("edit", { path: "sub/a.txt", old_text: "nope", new_text: "x" }), /not found/);
+  assert.match(await call("edit", { path: "sub/a.txt", old_text: "one\ntwo", new_text: "1\n2" }), /replaced 1 occurrence\n\s+1\t1\n\s+2\t2/);
+  assert.match(await call("edit", { path: path.join(root, "sub/a.txt"), old_text: "t", new_text: "T", replace_all: true }), /replaced 2 occurrences/);
+  assert.equal(fs.readFileSync(path.join(root, "sub/a.txt"), "utf8"), "1\n2\nThree\nTwo\n");
+  fs.writeFileSync(path.join(root, "bin"), Buffer.from([1, 0, 2]));
+  assert.match(await call("read", { path: "bin" }), /binary file/);
 });
 
 test("a missing default profile is created; others must exist", async (t) => {
@@ -84,7 +117,7 @@ test("a tool written mid-turn is available on the next step", async (t) => {
   });
   const { code, err } = await run("build a tool");
   assert.equal(code, 0, err);
-  assert.deepEqual(seen, [["bash", "context"], ["bash", "echo", "context"], ["bash", "echo", "context"]]);
+  assert.deepEqual(seen, [["bash", "context", "task"], ["bash", "echo", "context", "task"], ["bash", "echo", "context", "task"]]);
   const saved = storage.loadSession(directory);
   assert.equal(saved.profile, "default");
   assert.equal(saved.messages.at(-2)!.content, "echo:hi");
@@ -96,9 +129,35 @@ test("an edited tool is reloaded", async (t) => {
   fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
   const file = path.join(dir, "tools", "v.ts");
   fs.writeFileSync(file, 'export const SPEC = { name: "v" };\nexport const run = () => "one";\n');
-  assert.equal(await (await tools.loadTools(dir)).handlers.v({}), "one");
+  const ctx = { cwd: dir, timeout: 5, log: () => {} };
+  assert.equal(await (await tools.loadTools(dir)).handlers.v({}, ctx), "one");
   fs.writeFileSync(file, 'export const SPEC = { name: "v" };\nexport const run = () => "two!";\n');
-  assert.equal(await (await tools.loadTools(dir)).handlers.v({}), "two!");
+  assert.equal(await (await tools.loadTools(dir)).handlers.v({}, ctx), "two!");
+});
+
+test("profile tools get a context: cwd, log, and a signal that Stop honours", async (t) => {
+  const { profilesDir, root } = setup(t);
+  const dir = path.join(profilesDir, "default");
+  fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "tools", "where.ts"),
+    'export const SPEC = { name: "where" };\n' +
+      'export function run(_args: unknown, ctx: { cwd: string; log(text: string): void }) { ctx.log("looking"); return ctx.cwd; }\n',
+  );
+  fs.writeFileSync(
+    path.join(dir, "tools", "hang.ts"),
+    'export const SPEC = { name: "hang" };\nexport function run() { return new Promise(() => {}); }\n',
+  );
+  const { handlers } = await tools.loadTools(dir);
+  const { value, err } = await capture(() => tools.executeTool("where", "{}", { timeout: 5, confirm: false, handlers, cwd: root }));
+  assert.equal(value, root);
+  assert.match(err, /where: looking/);
+  assert.match(await tools.runBash("pwd", 5, undefined, root), new RegExp(root));
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Interrupted()), 50);
+  await capture(() =>
+    assert.rejects(tools.executeTool("hang", "{}", { timeout: 5, confirm: false, handlers, signal: controller.signal }), Interrupted),
+  );
 });
 
 test("profile config.json sets model and effort", async (t) => {
@@ -131,6 +190,109 @@ test("REPL: list, create and switch profiles", async (t) => {
   assert.equal(fs.readFileSync(path.join(profilesDir, "research", "PROMPT.md"), "utf8"), "general");
   assert.match(calls.at(-1)!.messages[0].content!, /Profile "research"/);
   assert.equal(storage.loadSession(directory).profile, "research");
+});
+
+test("profile checkpoints: a turn's changes are reported, shown with /diff and reverted with /undo", async (t) => {
+  const { profilesDir, run } = setup(t);
+  const dir = path.join(profilesDir, "default");
+  fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "PROMPT.md"), "be brief\nline two\n");
+  fs.writeFileSync(path.join(dir, "tools", "old.ts"), "// old\n");
+  const edit =
+    `printf 'be thorough\\nline two\\n' > ${dir}/PROMPT.md && rm ${dir}/tools/old.ts && ` +
+    `mkdir -p ${dir}/tools/sub && echo new > ${dir}/tools/sub/new.txt`;
+  let step = 0;
+  fakeChat(t, () => (++step === 1 ? { tool_calls: [toolCall("1", edit)] } : { content: "changed myself" }));
+  scriptLines(t, ["improve yourself", "/diff", "/undo", "/undo", "/diff", "/quit"]);
+  const { code, out, err } = await run();
+  assert.equal(code, 0, err);
+  assert.match(err, /profile changed: M PROMPT\.md, D tools\/old\.ts, A tools\/sub\/new\.txt \(\/diff to review, \/undo to revert\)/);
+  assert.match(out, /--- a\/PROMPT\.md\n\+\+\+ b\/PROMPT\.md\n@@ -1,2 \+1,2 @@\n-be brief\n\+be thorough\n line two\n/);
+  assert.match(out, /--- a\/tools\/old\.ts\n\+\+\+ \/dev\/null/);
+  assert.match(err, /Reverted M PROMPT\.md, D tools\/old\.ts, A tools\/sub\/new\.txt/);
+  assert.match(err, /Nothing to undo/);
+  assert.match(out, /No profile changes to show/);
+  assert.equal(fs.readFileSync(path.join(dir, "PROMPT.md"), "utf8"), "be brief\nline two\n");
+  assert.equal(fs.readFileSync(path.join(dir, "tools", "old.ts"), "utf8"), "// old\n");
+  assert.equal(fs.existsSync(path.join(dir, "tools", "sub")), false);
+  assert.deepEqual(profiles.listProfiles(profilesDir), ["default"]); // .snapshots is not a profile
+});
+
+test("checkpoints keep one snapshot per distinct state", (t) => {
+  const root = tempDir(t);
+  const dir = path.join(root, "p");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "a"), "1");
+  const first = checkpoints.checkpoint(root, "p", dir, "one");
+  assert.equal(checkpoints.checkpoint(root, "p", dir, "again").id, first.id);
+  fs.writeFileSync(path.join(dir, "a"), "2");
+  assert.deepEqual(checkpoints.changesSince(first, dir), [{ path: "a", status: "modified" }]);
+  assert.notEqual(checkpoints.checkpoint(root, "p", dir, "two").id, first.id);
+  assert.equal(checkpoints.undo(root, "p", dir)!.snapshot.id, first.id);
+  assert.equal(fs.readFileSync(path.join(dir, "a"), "utf8"), "1");
+});
+
+test("--json prints the turn as JSON lines; piped input joins the prompt", async (t) => {
+  const { run } = setup(t);
+  const saved = cli.io.readStdin;
+  cli.io.readStdin = async () => "line 1\nline 2\n";
+  t.after(() => void (cli.io.readStdin = saved));
+  let step = 0;
+  const calls = fakeChat(t, () => (++step === 1 ? { tool_calls: [toolCall("1", "echo hi")] } : { content: "two lines" }));
+  const { code, out, err } = await run("--json", "count", "these");
+  assert.equal(code, 0, err);
+  assert.equal(calls[0].messages.at(-1)!.content, "count these\n\n<stdin>\nline 1\nline 2\n</stdin>");
+  const events = out.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "message", "done"]);
+  assert.equal(events[1].detail, "echo hi");
+  assert.equal(events.at(-1).answer, "two lines");
+  assert.deepEqual(events.at(-1).stats, { steps: 2, toolCalls: 1, inputTokens: 0 });
+
+  cli.io.readStdin = async () => "just this\n";
+  assert.equal((await run()).code, 0); // piped input alone is a one-shot prompt, not REPL lines
+  assert.equal(calls.at(-1)!.messages.at(-1)!.content, "just this");
+  cli.io.readStdin = async () => null;
+  assert.match((await run("--json")).err, /--json needs a prompt/);
+  assert.match((await run("--json", "--confirm", "x")).err, /can't be used with --json/);
+});
+
+test("--eval runs each task in a fresh folder per profile and reports the check", async (t) => {
+  const { root, profilesDir, run } = setup(t);
+  const tasks = path.join(root, "tasks");
+  fs.mkdirSync(tasks);
+  fs.writeFileSync(path.join(tasks, "make-file.md"), "---\nsetup: |\n  echo seed > seed.txt\ncheck: grep -q done out.txt\n---\nWrite done to out.txt.\n");
+  fs.writeFileSync(path.join(tasks, "README.md"), "not a task");
+  for (const name of ["good", "lazy"]) {
+    fs.mkdirSync(path.join(profilesDir, name), { recursive: true });
+    fs.writeFileSync(path.join(profilesDir, name, "PROMPT.md"), name);
+  }
+  const folders: string[] = [];
+  fakeChat(t, (messages) => {
+    const lazy = messages[0].content!.startsWith("lazy");
+    if (messages.at(-1)!.role === "user") return { tool_calls: [toolCall("1", lazy ? "pwd; cat seed.txt" : "pwd; cat seed.txt; echo done > out.txt")] };
+    folders.push(messages.at(-1)!.content!.split("\n")[0]);
+    assert.match(messages.at(-1)!.content!, /seed/);
+    return { content: "finished" };
+  });
+  const { code, out, err } = await run("--eval", tasks, "--profile", "good,lazy", "--repeat", "2");
+  assert.equal(code, 1, err); // not every run passed
+  assert.match(err, /PASS {2}good {2}make-file #1/);
+  assert.match(err, /FAIL {2}lazy {2}make-file #2/);
+  assert.match(out, /good +2\/2/);
+  assert.match(out, /lazy +0\/2/);
+  assert.equal(new Set(folders).size, 4);
+  for (const folder of folders) assert.equal(fs.existsSync(folder), false);
+  const file = /results: (.+\.json)/.exec(out)![1];
+  const saved = storage.readJson(file) as { results: { passed: boolean; steps: number }[] };
+  assert.deepEqual(saved.results.map((result) => [result.passed, result.steps]), [[true, 2], [true, 2], [false, 2], [false, 2]]);
+  assert.match((await run("--eval", path.join(root, "nope"))).err, /ENOENT|no such/);
+});
+
+test("eval task files: front matter and errors", async () => {
+  const { parseTask } = await import("../src/evals.ts");
+  assert.deepEqual(parseTask("t", "---\ncheck: |\n  a\n  b\n---\nDo it.\n"), { name: "t", prompt: "Do it.", check: "a\nb", setup: "" });
+  assert.throws(() => parseTask("t", "no front matter"), /front matter/);
+  assert.throws(() => parseTask("t", "---\nsetup: x\n---\nhi"), /missing 'check'/);
 });
 
 test("prompt file and direct override precedence", async (t) => {

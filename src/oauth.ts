@@ -590,7 +590,8 @@ export async function parseResponsesStream(lines: AsyncIterable<string>, onText?
       completed = true;
       break;
     } else if (["error", "response.failed", "response.incomplete", "response.cancelled"].includes(kind)) {
-      throw new Error(`OpenAI Responses stream ended with ${kind}.`);
+      const detail = event.error ?? event.response?.error ?? event.response?.incomplete_details;
+      throw new Error(`OpenAI Responses stream ended with ${kind}${detail ? `: ${JSON.stringify(detail)}` : ""}.`);
     }
   }
   if (!completed) throw new Error("OpenAI Responses stream ended before completion.");

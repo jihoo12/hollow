@@ -16,6 +16,13 @@ export const DEFAULT_PROFILES_DIR = path.join(path.dirname(CORE_DIR), "profiles"
 export const DEFAULT_PROFILE = "default";
 export const FALLBACK_PROMPT = "You are a helpful assistant with a bash tool. Use it when needed.";
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const SKIP_COPY = new Set(["node_modules", "__pycache__", ".snapshots"]);
+
+/**
+ * What a missing "default" profile starts as: a copy of the bundled default profile (prompt and file tools).
+ * Tests set dir to null to start from the one-line fallback prompt.
+ */
+export const starter: { dir: string | null } = { dir: path.join(DEFAULT_PROFILES_DIR, DEFAULT_PROFILE) };
 
 export function selfNote(name: string, dir: string, root: string): string {
   const core = CORE_DIR;
@@ -23,11 +30,16 @@ export function selfNote(name: string, dir: string, root: string): string {
 You can upgrade your own harness by editing this profile. Changes apply on your next step (config.json: next turn).
 - PROMPT.md: your instructions. config.json: {"model": "...", "effort": "..."}.
 - tools/<name>.ts: a new tool, run by Node.js ${process.versions.node} with types stripped (no enums or namespaces). \
-Export SPEC = {name, description, parameters} (JSON schema) and run(args) returning a string (or a Promise of one).
+Export SPEC = {name, description, parameters} (JSON schema) and run(args, ctx) returning a string (or a Promise of one). \
+ctx = {signal, cwd, timeout, log(text)}: pass ctx.signal to long work so Stop can end it, resolve relative paths \
+against ctx.cwd, and call ctx.log to show progress to the user.
 - ui/: the web UI (hollow --web). If ui/index.html exists, it is served instead of the built-in page \
 (${WEB_DIR}/). To change the UI, start from a copy (cp -r ${WEB_DIR} ${dir}/ui) and edit it: open pages reload \
 when you save. The page's API is in ${WEB_DIR}/API.md. /_safe/ always serves the built-in page, so a broken UI \
 never locks the user out.
+The profile is saved before every turn: the user sees what you changed with /diff and can revert it with /undo.
+To measure a change instead of guessing, run task files against profiles: \
+node ${core}/main.ts --eval <folder> --profile <old>,<new> (format: ${path.join(path.dirname(core), "evals", "README.md")}).
 Your context is yours to manage: nothing trims the conversation for you. With the context tool, list it and \
 cut large tool outputs or finished sub-tasks down to what still matters (set), or fold old stretches into a short \
 note (replace). Prune before the context grows large; keep facts, decisions and open threads you still need. \
@@ -53,8 +65,12 @@ export function profileDir(args: ProfileArgs, session?: Session | null): string 
   const dir = path.resolve(args.profilesDir, name);
   if (!isDirectory(dir)) {
     if (name !== DEFAULT_PROFILE) throw new Error(`Profile '${name}' not found. Create it with /profile new ${name}.`);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "PROMPT.md"), FALLBACK_PROMPT + "\n");
+    if (starter.dir && isFile(path.join(starter.dir, "PROMPT.md"))) {
+      fs.cpSync(starter.dir, dir, { recursive: true, filter: (file) => !SKIP_COPY.has(path.basename(file)) });
+    } else {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "PROMPT.md"), FALLBACK_PROMPT + "\n");
+    }
   }
   return dir;
 }
@@ -114,8 +130,7 @@ export function createProfile(directory: string, name: string, source: string | 
   const target = path.join(directory, name);
   if (fs.existsSync(target)) throw new Error(`Profile '${name}' already exists.`);
   if (source !== null) {
-    const skip = new Set(["node_modules", "__pycache__"]);
-    fs.cpSync(source, target, { recursive: true, filter: (file) => !skip.has(path.basename(file)) });
+    fs.cpSync(source, target, { recursive: true, filter: (file) => !SKIP_COPY.has(path.basename(file)) });
   } else {
     fs.mkdirSync(target, { recursive: true });
     fs.writeFileSync(path.join(target, "PROMPT.md"), FALLBACK_PROMPT + "\n");

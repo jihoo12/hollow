@@ -17,6 +17,8 @@ src/
   sessions.ts  # 세션의 모델/추론 강도/프로필 결정, 턴 실행
   agent.ts     # 에이전트 루프 (모델 호출 → 도구 실행 반복)
   context.ts   # AI가 자기 컨텍스트를 고치는 context 도구
+  checkpoints.ts # 턴마다 프로필 스냅숏, /diff와 /undo
+  evals.ts     # --eval: 과제 파일로 프로필 평가
   tools.ts     # bash 도구, 프로필 도구 로딩/실행
   profiles.ts  # 프로필과 시스템 프롬프트
   llm.ts       # Chat Completions 클라이언트, 스트리밍, 재시도
@@ -24,6 +26,7 @@ src/
   storage.ts   # 세션/인증 JSON 저장
   abort.ts     # 턴 중단 (Ctrl+C, Stop)
 profiles/      # 하네스 프로필 (AI가 직접 고치는 영역)
+evals/         # --eval용 예시 과제
 test/
 ```
 
@@ -36,6 +39,8 @@ export OPENAI_API_KEY="sk-..."        # .env에 적어도 됩니다
 hollow                                # 대화형 REPL
 hollow --web                          # 같은 것을 브라우저 창에서
 hollow "현재 디렉터리의 파일을 보여 줘"
+git diff | hollow "이 변경을 검토해 줘"   # 파이프로 넣은 입력은 프롬프트에 붙습니다
+hollow --json "TODO가 몇 개야?" | jq -r 'select(.type == "done").answer'
 hollow --base-url http://localhost:11434/v1 -m qwen2.5-coder
 ```
 
@@ -69,15 +74,16 @@ profiles/
   default/
     PROMPT.md        # 시스템 프롬프트
     config.json      # 선택: {"model": "...", "effort": "...", "context_warn": 100000}
-    tools/*.ts       # 선택: AI가 직접 만드는 도구
+    tools/*.ts       # 도구: default에는 read, write, edit가 들어 있고 AI가 더 만듭니다
     ui/              # 선택: AI가 직접 만드는 웹 UI (--web이 내장 화면 대신 띄움)
 ```
 
 - 시스템 프롬프트는 프로필의 `PROMPT.md`에 짧은 하네스 안내(프로필 경로, 고치는 방법)를 덧붙인 것입니다.
-- 도구 파일은 `SPEC = {name, description, parameters}`와 `run(args)`를 export합니다. `run`은 문자열이나 문자열을 돌려주는 Promise를 반환합니다. 파일은 타입만 지우고 실행하는 TypeScript라서, 컴파일이 필요한 문법(enum, namespace)은 오류로 표시됩니다. `.js`, `.mjs`도 됩니다. 파일이 바뀔 때마다 다시 불러오므로 AI가 만든 도구를 같은 턴 안에서 바로 쓸 수 있습니다. `_`로 시작하는 파일은 무시합니다.
+- 도구 파일은 `SPEC = {name, description, parameters}`와 `run(args, ctx)`를 export합니다. `run`은 문자열이나 문자열을 돌려주는 Promise를 반환합니다. `ctx`는 `{signal, cwd, timeout, log}`입니다. Stop이나 Ctrl+C를 누르면 `signal`이 중단되고, 도구가 이를 무시해도 하네스는 기다리지 않고 턴을 멈춥니다. `log(text)`는 사용자에게 진행 상황을 보여 줍니다(모델에게는 가지 않음). 파일은 타입만 지우고 실행하는 TypeScript라서, 컴파일이 필요한 문법(enum, namespace)은 오류로 표시됩니다. `.js`, `.mjs`도 됩니다. 파일이 바뀔 때마다 다시 불러오므로 AI가 만든 도구를 같은 턴 안에서 바로 쓸 수 있습니다. `_`로 시작하는 파일은 무시합니다.
+- 기본 `default` 프로필에는 `read`(줄 번호, offset/limit), `write`, `edit`(정확한 문자열 치환, 일치하는 곳이 여러 개면 거절) 도구가 들어 있습니다. heredoc이나 `sed`로 파일을 고치면 실수가 잦기 때문입니다. 평범한 프로필 도구라서 AI가 고칠 수 있고, 빈 상태로 만든 프로필에는 없습니다. `default` 프로필이 없으면 기본 프로필을 복사해서 만듭니다.
 - 도구나 `config.json`에 오류가 있으면 시스템 프롬프트에 오류가 표시되어 AI가 직접 고칠 수 있습니다. 하네스는 멈추지 않습니다.
 - 모델/추론 강도 우선순위: `-m`/`--effort` > 프로필 `config.json` > 환경 변수 > 저장된 세션 > 기본값.
-- 프로필은 git으로 관리되므로 AI가 바꾼 내용을 `git diff`로 검토하고 되돌릴 수 있습니다.
+- **체크포인트:** 턴마다 시작 전에 프로필 파일을 저장합니다(`<profiles>/.snapshots/`, 바뀐 것이 있을 때만). 턴에서 프로필이 바뀌면 무엇이 바뀌었는지 알려 주고, `/diff`로 unified diff를 보고, `/undo`로 지금과 다른 가장 최근 저장 상태로 되돌립니다(반복하면 더 이전으로). 프로필은 git으로도 관리되므로 `git diff`도 쓸 수 있습니다.
 
 ```bash
 hollow --profile research "..."   # 또는 HOLLOW_PROFILE=research
@@ -86,6 +92,17 @@ hollow --profile research "..."   # 또는 HOLLOW_PROFILE=research
 REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <name> [source]`로 현재(또는 지정한) 프로필을 복사해 새 프로필을 만들고 전환합니다. 세션은 사용한 프로필을 기억합니다. 프로필 위치는 `--profiles-dir` 또는 `HOLLOW_PROFILES_DIR`로 바꿀 수 있고, `default`가 없으면 자동으로 만듭니다.
 
 `--prompt-file`(`HOLLOW_PROMPT_FILE`)은 프로필의 `PROMPT.md` 대신 다른 파일을 쓰고, `--system`(`HOLLOW_SYSTEM_PROMPT`)은 하네스 안내를 포함한 시스템 프롬프트 전체를 대체합니다. `--system ""`로 시스템 메시지를 생략할 수 있습니다.
+
+### 프로필 평가 (`--eval`)
+
+프로필을 바꿔서 나아졌는지는 재 봐야 압니다. `--eval DIR`은 `DIR`의 과제 파일을 모두 실행하고 프로필마다 결과를 보여 줍니다.
+
+```bash
+hollow --eval evals                                  # 현재 프로필
+hollow --eval evals --profile default,research --repeat 3
+```
+
+과제 파일은 마크다운 파일로, 앞부분에 `setup`(선택)과 `check` 명령을 적고 그 뒤에 프롬프트를 씁니다([`evals/README.md`](evals/README.md) 참고). 실행마다 새 임시 폴더에서 시작합니다. `setup`이 폴더를 준비하고, 에이전트가 그 안에서 일하고, `check`가 판정합니다(종료 코드 0이면 통과). 요약에는 프로필별 통과 수, 평균 단계·도구 호출·입력 토큰·시간과 과제×프로필 표가 나오고, 전체 결과는 `.hollow/evals/`에 저장됩니다. 모든 실행이 통과해야 종료 코드가 0입니다. 시스템 프롬프트가 AI에게 `--eval`을 알려 주므로 AI가 자기 변경을 직접 확인할 수 있습니다.
 
 ### AI가 만드는 UI
 
@@ -106,7 +123,11 @@ REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <
 - `set`: 메시지 하나의 내용을 다시 쓰기 (예: 큰 도구 출력을 필요한 요점만 남기기)
 - `replace`: 연속된 메시지 범위를 요약 노트 하나로 바꾸거나, 내용 없이 지우기
 
+`task` 도구도 있습니다. 모델이 독립적인 일(넓은 검색, 코드에 대한 질문, 명확한 변경)을 서브에이전트에게 맡기면, 서브에이전트는 빈 컨텍스트로 시작해 `task`를 뺀 같은 도구로 일합니다. 대화에는 서브에이전트의 최종 보고만 들어옵니다. 서브에이전트의 도구 호출은 `task › …`로 표시되고, `--confirm`과 Stop도 그대로 적용됩니다.
+
 시스템 메시지와 현재 단계의 메시지는 고칠 수 없고, 도구 호출과 그 출력은 함께 남기거나 함께 지워야 합니다. 그래서 어떻게 편집해도 API에 보낼 수 있는 기록이 유지됩니다. 컨텍스트가 `--context-warn`(`HOLLOW_CONTEXT_WARN`, 프로필 `config.json`의 `"context_warn"`, 기본 100000토큰, `0`이면 끔)을 넘으면 도구 출력 끝에 정리를 권하는 한 줄이 붙습니다. 시스템 프롬프트는 바꾸지 않으므로 프롬프트 캐시가 깨지지 않습니다. REPL의 `/context`로 사람도 같은 목록을 볼 수 있습니다.
+
+그래도 대화가 모델의 컨텍스트 창을 넘어 요청이 실패하면, 하네스는 포기하지 않고 모델에게 대화의 목록(`context list` 출력)만 보여 준 뒤 `context` 도구로 정리하게 합니다. 이때는 시스템 프롬프트를 뺀 모든 메시지를 고칠 수 있습니다. 정리가 끝나면 그 단계를 다시 시도하고, 아무것도 줄지 않았으면 오류로 턴을 멈춥니다.
 
 ## 세션
 
@@ -119,7 +140,7 @@ hollow --resume 20261206-123000-a1b2       # ID 또는 고유한 접두사
 hollow -c "이어서 설명해 줘"
 ```
 
-REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추론 강도 조회/변경, `/profile`로 프로필 관리, `/sessions`로 세션 목록 보기, `/resume [id]`로 대화 이어가기를 할 수 있습니다. `/new`는 새 ID로 시작하고, `/clear`는 현재 ID의 대화 기록을 비웁니다. `/quit`로 종료합니다.
+REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추론 강도 조회/변경, `/profile`로 프로필 관리, `/diff`와 `/undo`로 프로필 변경 검토와 되돌리기, `/sessions`로 세션 목록 보기, `/resume [id]`로 대화 이어가기를 할 수 있습니다. `/new`는 새 ID로 시작하고, `/clear`는 현재 ID의 대화 기록을 비웁니다. `/quit`로 종료합니다.
 
 REPL에서 여러 줄을 입력하는 방법은 세 가지입니다.
 
@@ -127,9 +148,13 @@ REPL에서 여러 줄을 입력하는 방법은 세 가지입니다.
 - 줄 끝에 `\`를 붙이면 다음 줄로 이어집니다.
 - 여러 줄을 붙여넣으면 자동으로 한 메시지로 묶습니다(터미널에서만).
 
+### 스크립트에서 쓰기
+
+파이프로 넣은 입력은 `<stdin>` 태그로 감싸 프롬프트에 붙고, 프롬프트가 없으면 그 입력이 프롬프트가 됩니다(그래서 `cat task.md | hollow`는 REPL 줄로 읽지 않고 한 턴을 실행합니다). `--json`은 턴을 한 줄에 JSON 객체 하나씩 출력합니다. 웹 UI 이벤트와 같은 `turn_start`, `text`, `text_end`, `message`, `tool_call`, `tool_result`, `notice` 뒤에 `answer`와 `stats`(`steps`, `toolCalls`, `inputTokens`)가 담긴 `done`이나 `error`가 옵니다. `--json`에는 프롬프트가 필요하고 `--confirm`과 함께 쓸 수 없습니다.
+
 ## 웹 UI
 
-`hollow --web`은 같은 에이전트를 터미널 대신 브라우저 화면으로 띄웁니다. 답변은 스트리밍되며 마크다운으로 렌더링되고, `bash` 명령은 출력과 종료 상태가 담긴 접이식 블록으로 보입니다. 세션 목록과 프로필/모델/추론 강도 설정, 라이트/다크 전환 버튼(직접 고르기 전까지는 시스템 테마를 따름)도 있습니다. **Stop**은 Ctrl+C처럼 턴을 멈추고(실행 중인 명령은 종료, 진행 상황은 저장), "Ask before running commands"를 켜면 명령마다 **Run**/**Deny**를 누를 때까지 기다립니다. 입력창에서도 REPL의 슬래시 명령(`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`)을 쓸 수 있습니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 이 화면 전체를 AI가 자기 화면으로 바꿀 수 있습니다: [AI가 만드는 UI](#ai가-만드는-ui)를 보세요.
+`hollow --web`은 같은 에이전트를 터미널 대신 브라우저 화면으로 띄웁니다. 답변은 스트리밍되며 마크다운으로 렌더링되고, `bash` 명령은 출력과 종료 상태가 담긴 접이식 블록으로 보입니다. 세션 목록과 프로필/모델/추론 강도 설정, 라이트/다크 전환 버튼(직접 고르기 전까지는 시스템 테마를 따름)도 있습니다. **Stop**은 Ctrl+C처럼 턴을 멈추고(실행 중인 명령은 종료, 진행 상황은 저장), "Ask before running commands"를 켜면 명령마다 **Run**/**Deny**를 누를 때까지 기다립니다. 내가 쓴 메시지에 마우스를 올리면 **수정**하거나 **다시 실행**할 수 있습니다. 그 메시지와 그 뒤의 내용이 새 턴으로 바뀝니다. 턴에서 프로필이 바뀌면 바뀐 파일을 알려 주는 카드가 뜨고, 위쪽의 **Changes**를 누르면 diff와 **Undo** 버튼이 있는 창이 열립니다. 입력창에서도 REPL의 슬래시 명령(`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`, `/diff`, `/undo`)을 쓸 수 있습니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 이 화면 전체를 AI가 자기 화면으로 바꿀 수 있습니다: [AI가 만드는 UI](#ai가-만드는-ui)를 보세요.
 
 ```bash
 hollow --web                    # http://127.0.0.1:8765/#token=... 을 엽니다

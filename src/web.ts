@@ -20,8 +20,9 @@ import {
 } from "./profiles.ts";
 import {
   activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
-  runSessionTurn, sessionEffort, sessionModel,
+  runSessionTurn, sessionEffort, sessionModel, undoProfile,
 } from "./sessions.ts";
+import * as checkpoints from "./checkpoints.ts";
 import { listSessions } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -119,9 +120,9 @@ export class Hub {
     for (const subscriber of this.subscribers) subscriber(line);
   }
 
-  startTurn(text: string): void {
+  startTurn(text: string, from: number | null = null): void {
     this.turn = [];
-    this.emit("turn_start", { text });
+    this.emit("turn_start", from === null ? { text } : { text, from });
   }
 
   endTurn(): void {
@@ -212,13 +213,19 @@ export function sessionSummary(session: Session): Record<string, unknown> {
   };
 }
 
-/** What the page shows of a stored message: no opaque reasoning items. */
-export function visibleMessage(message: Message): Record<string, unknown> {
+/** What the page shows of a stored message: no opaque reasoning items, plus its index in the session. */
+export function visibleMessage(message: Message, index?: number): Record<string, unknown> {
   const shown: Record<string, unknown> = {};
   for (const key of ["role", "content", "tool_calls", "tool_call_id"]) {
     if (key in message) shown[key] = message[key];
   }
+  if (index !== undefined) shown.index = index;
   return shown;
+}
+
+/** A message the user wrote (not a context note the assistant left), which can be edited and run again. */
+export function isEditable(message: Message | undefined): boolean {
+  return message?.role === "user" && typeof message.content === "string" && !message.content.startsWith(context.NOTE_PREFIX);
 }
 
 /** A cheap fingerprint of a folder's files (paths, sizes, times), to notice edits by polling. */
@@ -319,7 +326,9 @@ export class WebApp {
       confirm: args.confirm,
       context_tokens: context.estimateTokens(session.messages),
       context_warn: contextWarn(args, session),
-      messages: session.messages.filter((message) => message.role !== "system").map(visibleMessage),
+      messages: session.messages
+        .map((message, index) => visibleMessage(message, index))
+        .filter((message) => message.role !== "system"),
       sessions: listSessions(args.sessionsDir).map(sessionSummary),
       busy: this.busy,
       pending_confirm: this.hub.confirmId,
@@ -362,20 +371,27 @@ export class WebApp {
 
   // ---- turns ------------------------------------------------------------------------------------
 
-  send(text: string): void {
+  /** Start a turn. With from, the user message at that index is replaced: it and everything after are dropped. */
+  send(text: string, from: number | null = null): void {
     text = text.trim();
     if (!text) throw new Error("Empty message.");
     if (this.busy) throw new Busy();
+    if (from !== null && (!Number.isInteger(from) || !isEditable(this.session.messages[from]))) {
+      throw new Error(`Message ${from} is not a message you wrote.`);
+    }
     this.busy = true;
     this.controller = new AbortController();
-    this.running = this.turn(text, this.controller.signal);
+    this.running = this.turn(text, this.controller.signal, from);
   }
 
-  private async turn(text: string, signal: AbortSignal): Promise<void> {
-    this.hub.startTurn(text);
+  private async turn(text: string, signal: AbortSignal, from: number | null): Promise<void> {
+    this.hub.startTurn(text, from);
     try {
       await ui.use(new WebFrontend(this.hub), () =>
-        runSessionTurn(this.args, this.session, this.credentials, text, signal),
+        runSessionTurn(this.args, this.session, this.credentials, text, signal, {
+          from: from ?? undefined,
+          onProfileChange: (files) => this.hub.emit("profile_changed", { files }),
+        }),
       );
     } catch (error) {
       if (!isInterrupt(error)) this.hub.emit("error", { text: errorText(error) });
@@ -394,8 +410,9 @@ export class WebApp {
 
   // ---- commands ---------------------------------------------------------------------------------
 
-  async command(action: string, value: string): Promise<void> {
-    const handlers: Record<string, (value: string) => Promise<void> | void> = {
+  /** Run a command; some return a line for the page to show. */
+  async command(action: string, value: string): Promise<string | void> {
+    const handlers: Record<string, (value: string) => Promise<string | void> | void> = {
       model: (v) => void (this.args.model = v || null),
       effort: (v) => void (this.args.effort = normalizeEffort(v) ?? "default"),
       profile: (v) => this.setProfile(v),
@@ -404,17 +421,26 @@ export class WebApp {
       new_session: () => this.switchSession(null),
       resume: (v) => this.switchSession(v || ""),
       clear: () => this.clear(),
+      undo: () => undoProfile(this.args, this.session),
     };
     const handler = Object.hasOwn(handlers, action) ? handlers[action] : null;
     if (!handler) throw new Error(`Unknown command '${action}'.`);
     if (this.busy) throw new Busy();
     this.busy = true;
+    let message: string | void;
     try {
-      await handler(value.trim());
+      message = await handler(value.trim());
     } finally {
       this.busy = false;
     }
-    this.checkUi(); // a profile switch may change the page
+    this.checkUi(); // a profile switch (or an undo of ui/) may change the page
+    return message;
+  }
+
+  /** What /undo would revert in the active profile, as unified diffs. */
+  profileDiff(): Record<string, unknown> {
+    const result = checkpoints.profileDiff(this.args.profilesDir, profileName(this.args, this.session), profileDir(this.args, this.session));
+    return { since: result.snapshot && { created: result.snapshot.created, label: result.snapshot.label }, files: result.files };
   }
 
   private async setProfile(name: string): Promise<void> {
@@ -529,10 +555,15 @@ export class WebApp {
         if (pathname === "/api/state") return json(response, 200, this.state());
         if (pathname === "/api/options") return json(response, 200, await this.options());
         if (pathname === "/api/events") return this.events(request, response);
+        if (pathname === "/api/profile_diff") return json(response, 200, this.profileDiff());
       } else if (method === "POST") {
         const data = await readBody(request);
         if (pathname === "/api/send") {
           this.send(String(data.text ?? ""));
+          return json(response, 202, { ok: true });
+        }
+        if (pathname === "/api/edit") {
+          this.send(String(data.text ?? ""), typeof data.index === "number" ? data.index : NaN);
           return json(response, 202, { ok: true });
         }
         if (pathname === "/api/stop") return json(response, 200, { stopping: this.stop() });
@@ -541,8 +572,8 @@ export class WebApp {
           return json(response, answered ? 200 : 409, { ok: answered });
         }
         if (pathname === "/api/command") {
-          await this.command(String(data.action ?? ""), String(data.value ?? ""));
-          return json(response, 200, this.state());
+          const message = await this.command(String(data.action ?? ""), String(data.value ?? ""));
+          return json(response, 200, message ? { ...this.state(), message } : this.state());
         }
       }
     } catch (error) {
