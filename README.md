@@ -129,7 +129,7 @@ There are three ways to enter multiple lines in the REPL:
 
 ## Web UI
 
-`hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, and profile/model/effort settings. **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`) also work in the message box. Enter sends; Shift+Enter adds a line. The AI can replace all of this with its own page: see [The AI's own UI](#the-ais-own-ui).
+`hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, profile/model/effort settings, and a light/dark switch (it follows the system theme until you pick one). **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`) also work in the message box. Enter sends; Shift+Enter adds a line. The AI can replace all of this with its own page: see [The AI's own UI](#the-ais-own-ui).
 
 ```bash
 hollow --web                    # opens http://127.0.0.1:8765/#token=...
