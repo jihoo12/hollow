@@ -13,3 +13,5 @@ The prompt the agent gets.
 
 A value can span lines: write `key: |` and indent the following lines by two spaces.
 Files starting with `_` and this README are skipped.
+
+For an example that grades the tests an agent writes, see [Testbench](testbench/README.md).
