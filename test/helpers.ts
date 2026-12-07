@@ -8,6 +8,7 @@ import type { TestContext } from "node:test";
 
 import * as agent from "../src/agent.ts";
 import * as cli from "../src/cli.ts";
+import * as profiles from "../src/profiles.ts";
 import type { ChatOptions } from "../src/llm.ts";
 import type { ResponsesOptions } from "../src/oauth.ts";
 import * as repl from "../src/repl.ts";
@@ -17,6 +18,8 @@ import * as ui from "../src/ui.ts";
 // Every test file runs in its own process: work in a scratch folder so nothing touches the repository
 // (sessions default to ./.hollow, and cli.main reads ./.env).
 process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), "hollow-cwd-")));
+// New default profiles start from the one-line prompt, so tests see only the tools they write.
+profiles.starter.dir = null;
 
 export function tempDir(t: TestContext): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hollow-test-")));

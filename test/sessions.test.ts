@@ -24,11 +24,42 @@ function setup(t: TestContext) {
 test("the bundled default profile prompt", async (t) => {
   setup(t);
   delete process.env.HOLLOW_PROFILES_DIR;
+  const bundled = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
   const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
-  assert.ok(prompt.startsWith(profiles.FALLBACK_PROMPT + '\n\n[hollow] Profile "default"'));
-  assert.ok(prompt.includes(path.join(profiles.DEFAULT_PROFILES_DIR, "default")));
+  assert.ok(prompt.startsWith(fs.readFileSync(path.join(bundled, "PROMPT.md"), "utf8").trim() + '\n\n[hollow] Profile "default"'));
+  assert.ok(prompt.includes(bundled));
   assert.ok(prompt.includes(path.join(profiles.WEB_DIR, "API.md")));
-  assert.ok(prompt.length < 2200, `prompt is ${prompt.length} chars`);
+  assert.doesNotMatch(prompt, /Fix these profile errors/);
+  assert.ok(prompt.length < 4000, `prompt is ${prompt.length} chars`);
+  const { specs, errors } = await tools.loadTools(bundled);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "write"]);
+});
+
+test("a missing default profile starts as a copy of the bundled one", async (t) => {
+  const { profilesDir } = setup(t);
+  const saved = profiles.starter.dir;
+  profiles.starter.dir = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
+  t.after(() => void (profiles.starter.dir = saved));
+  await profiles.loadSystemPrompt(cli.parseArgs([]));
+  assert.ok(fs.statSync(path.join(profilesDir, "default", "tools", "edit.ts")).isFile());
+});
+
+test("file tools: read, write and edit", async (t) => {
+  const root = tempDir(t);
+  const { handlers } = await tools.loadTools(path.join(profiles.DEFAULT_PROFILES_DIR, "default"));
+  const ctx = { cwd: root, timeout: 5, log: () => {} };
+  const call = async (name: string, args: Record<string, unknown>) => String(await handlers[name](args, ctx));
+  assert.match(await call("write", { path: "sub/a.txt", content: "one\ntwo\nthree\ntwo\n" }), /created .*a\.txt \(4 lines/);
+  assert.equal(await call("read", { path: "sub/a.txt", offset: 2, limit: 2 }), "     2\ttwo\n     3\tthree\n[lines 2-3 of 4; read on with offset=4]");
+  assert.equal(await call("read", { path: "sub" }), "a.txt");
+  assert.match(await call("edit", { path: "sub/a.txt", old_text: "two", new_text: "2" }), /occurs 2 times/);
+  assert.match(await call("edit", { path: "sub/a.txt", old_text: "nope", new_text: "x" }), /not found/);
+  assert.match(await call("edit", { path: "sub/a.txt", old_text: "one\ntwo", new_text: "1\n2" }), /replaced 1 occurrence\n\s+1\t1\n\s+2\t2/);
+  assert.match(await call("edit", { path: path.join(root, "sub/a.txt"), old_text: "t", new_text: "T", replace_all: true }), /replaced 2 occurrences/);
+  assert.equal(fs.readFileSync(path.join(root, "sub/a.txt"), "utf8"), "1\n2\nThree\nTwo\n");
+  fs.writeFileSync(path.join(root, "bin"), Buffer.from([1, 0, 2]));
+  assert.match(await call("read", { path: "bin" }), /binary file/);
 });
 
 test("a missing default profile is created; others must exist", async (t) => {

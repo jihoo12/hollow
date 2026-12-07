@@ -16,6 +16,13 @@ export const DEFAULT_PROFILES_DIR = path.join(path.dirname(CORE_DIR), "profiles"
 export const DEFAULT_PROFILE = "default";
 export const FALLBACK_PROMPT = "You are a helpful assistant with a bash tool. Use it when needed.";
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const SKIP_COPY = new Set(["node_modules", "__pycache__", ".snapshots"]);
+
+/**
+ * What a missing "default" profile starts as: a copy of the bundled default profile (prompt and file tools).
+ * Tests set dir to null to start from the one-line fallback prompt.
+ */
+export const starter: { dir: string | null } = { dir: path.join(DEFAULT_PROFILES_DIR, DEFAULT_PROFILE) };
 
 export function selfNote(name: string, dir: string, root: string): string {
   const core = CORE_DIR;
@@ -55,8 +62,12 @@ export function profileDir(args: ProfileArgs, session?: Session | null): string 
   const dir = path.resolve(args.profilesDir, name);
   if (!isDirectory(dir)) {
     if (name !== DEFAULT_PROFILE) throw new Error(`Profile '${name}' not found. Create it with /profile new ${name}.`);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "PROMPT.md"), FALLBACK_PROMPT + "\n");
+    if (starter.dir && isFile(path.join(starter.dir, "PROMPT.md"))) {
+      fs.cpSync(starter.dir, dir, { recursive: true, filter: (file) => !SKIP_COPY.has(path.basename(file)) });
+    } else {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "PROMPT.md"), FALLBACK_PROMPT + "\n");
+    }
   }
   return dir;
 }
@@ -116,8 +127,7 @@ export function createProfile(directory: string, name: string, source: string | 
   const target = path.join(directory, name);
   if (fs.existsSync(target)) throw new Error(`Profile '${name}' already exists.`);
   if (source !== null) {
-    const skip = new Set(["node_modules", "__pycache__"]);
-    fs.cpSync(source, target, { recursive: true, filter: (file) => !skip.has(path.basename(file)) });
+    fs.cpSync(source, target, { recursive: true, filter: (file) => !SKIP_COPY.has(path.basename(file)) });
   } else {
     fs.mkdirSync(target, { recursive: true });
     fs.writeFileSync(path.join(target, "PROMPT.md"), FALLBACK_PROMPT + "\n");
