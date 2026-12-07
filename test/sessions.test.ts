@@ -256,6 +256,45 @@ test("--json prints the turn as JSON lines; piped input joins the prompt", async
   assert.match((await run("--json", "--confirm", "x")).err, /can't be used with --json/);
 });
 
+test("--eval runs each task in a fresh folder per profile and reports the check", async (t) => {
+  const { root, profilesDir, run } = setup(t);
+  const tasks = path.join(root, "tasks");
+  fs.mkdirSync(tasks);
+  fs.writeFileSync(path.join(tasks, "make-file.md"), "---\nsetup: |\n  echo seed > seed.txt\ncheck: grep -q done out.txt\n---\nWrite done to out.txt.\n");
+  fs.writeFileSync(path.join(tasks, "README.md"), "not a task");
+  for (const name of ["good", "lazy"]) {
+    fs.mkdirSync(path.join(profilesDir, name), { recursive: true });
+    fs.writeFileSync(path.join(profilesDir, name, "PROMPT.md"), name);
+  }
+  const folders: string[] = [];
+  fakeChat(t, (messages) => {
+    const lazy = messages[0].content!.startsWith("lazy");
+    if (messages.at(-1)!.role === "user") return { tool_calls: [toolCall("1", lazy ? "pwd; cat seed.txt" : "pwd; cat seed.txt; echo done > out.txt")] };
+    folders.push(messages.at(-1)!.content!.split("\n")[0]);
+    assert.match(messages.at(-1)!.content!, /seed/);
+    return { content: "finished" };
+  });
+  const { code, out, err } = await run("--eval", tasks, "--profile", "good,lazy", "--repeat", "2");
+  assert.equal(code, 1, err); // not every run passed
+  assert.match(err, /PASS {2}good {2}make-file #1/);
+  assert.match(err, /FAIL {2}lazy {2}make-file #2/);
+  assert.match(out, /good +2\/2/);
+  assert.match(out, /lazy +0\/2/);
+  assert.equal(new Set(folders).size, 4);
+  for (const folder of folders) assert.equal(fs.existsSync(folder), false);
+  const file = /results: (.+\.json)/.exec(out)![1];
+  const saved = storage.readJson(file) as { results: { passed: boolean; steps: number }[] };
+  assert.deepEqual(saved.results.map((result) => [result.passed, result.steps]), [[true, 2], [true, 2], [false, 2], [false, 2]]);
+  assert.match((await run("--eval", path.join(root, "nope"))).err, /ENOENT|no such/);
+});
+
+test("eval task files: front matter and errors", async () => {
+  const { parseTask } = await import("../src/evals.ts");
+  assert.deepEqual(parseTask("t", "---\ncheck: |\n  a\n  b\n---\nDo it.\n"), { name: "t", prompt: "Do it.", check: "a\nb", setup: "" });
+  assert.throws(() => parseTask("t", "no front matter"), /front matter/);
+  assert.throws(() => parseTask("t", "---\nsetup: x\n---\nhi"), /missing 'check'/);
+});
+
 test("prompt file and direct override precedence", async (t) => {
   const { root } = setup(t);
   const envFile = path.join(root, "env.md");

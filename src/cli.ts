@@ -15,6 +15,7 @@ import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 import { eprint, print } from "./ui.ts";
 import { WebApp } from "./web.ts";
+import { runEvals } from "./evals.ts";
 
 export function loadDotenv(file = ".env"): void {
   let text: string;
@@ -98,6 +99,11 @@ const OPTIONS: Option[] = [
   { flags: ["--resume"], key: "resume", kind: "optional", exclusive: true, help: "Resume by ID, unique prefix, or latest" },
   { flags: ["--continue", "-c"], key: "resume", kind: "flag", value: "", exclusive: true, help: "Resume the latest session" },
   { flags: ["--sessions"], key: "sessions", kind: "flag", exclusive: true, help: "List saved sessions and exit" },
+  {
+    flags: ["--eval"], key: "eval", kind: "string", exclusive: true,
+    help: "Run the task files in this folder and report how the profile does (--profile a,b compares several)",
+  },
+  { flags: ["--repeat"], key: "repeat", kind: "int", help: "With --eval, runs per task and profile (default 1)" },
   { flags: ["--login"], key: "login", kind: "flag", exclusive: true, help: "Sign in with ChatGPT (official OAuth) and exit" },
   { flags: ["--logout"], key: "logout", kind: "flag", exclusive: true, help: "Revoke and remove saved ChatGPT OAuth credentials" },
   { flags: ["--models"], key: "models", kind: "flag", exclusive: true, help: "List available ChatGPT OAuth models and exit" },
@@ -156,6 +162,8 @@ export function defaultArgs(): Args {
     noBrowser: false,
     resume: null,
     sessions: false,
+    eval: null,
+    repeat: 1,
     login: false,
     logout: false,
     models: false,
@@ -293,6 +301,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
 
     normalizeEffort(args.effort);
+    if (args.eval !== null) {
+      if (args.prompt.length || args.web || args.json) throw new Error("--eval takes no prompt, --web or --json.");
+      return await runEvals(args, selectCredentials(args));
+    }
     if (args.web && args.prompt.length) throw new Error("--web takes no prompt: type it in the browser.");
     if (args.web && args.json) throw new Error("--json is for one-shot prompts, not --web.");
     if (args.json && args.confirm) throw new Error("--confirm needs someone to answer; it can't be used with --json.");

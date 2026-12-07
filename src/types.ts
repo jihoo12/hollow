@@ -84,6 +84,8 @@ export interface Args {
   noBrowser: boolean;
   resume: string | null; // null: new session, "": latest, else an ID or prefix
   sessions: boolean;
+  eval: string | null; // a folder of task files
+  repeat: number;
   login: boolean;
   logout: boolean;
   models: boolean;
