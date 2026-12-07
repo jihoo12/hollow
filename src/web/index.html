@@ -215,7 +215,7 @@ body.busy .uacts { display: none; }
 .agent.default .state { color: var(--accent-text); font-weight: 600; background: var(--accent-soft); padding: 1px 7px; border-radius: 99px; }
 .agent.off { opacity: .5; }
 
-/* markdown & code blocks */
+/* markdown, math & interactive widgets */
 .md { margin: 10px 0; word-wrap: break-word; }
 .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 .75em; }
@@ -226,15 +226,29 @@ body.busy .uacts { display: none; }
 .md li::marker { color: var(--faint); }
 .md strong { font-weight: 650; }
 .md code { font: .86em var(--mono); background: var(--code); border: 1px solid var(--border); padding: .08em .38em; border-radius: 5px; }
-.md .codeblock { margin: 0 0 .95em; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--code); }
-.md .codebar { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px 5px 14px;
+.md .math-block { margin: .85em 0; padding: 6px 2px; overflow-x: auto; text-align: center; }
+.md .katex-display { margin: 0; }
+.md .codeblock, .md .widget-card { margin: 0 0 .95em; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--code); box-shadow: var(--shadow-sm); }
+.md .codebar, .md .widget-bar { display: flex; align-items: center; gap: 6px; padding: 5px 9px 5px 12px;
   background: var(--panel); border-bottom: 1px solid var(--border); font: 600 11px var(--mono); color: var(--muted); }
-.md .copy-btn { border: 0; background: none; color: var(--muted); font: 500 11.5px var(--sans); padding: 2px 7px; border-radius: 6px;
+.md .codebar .grow, .md .widget-bar .grow { flex: 1; }
+.md .widget-badge { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent-text); font: 650 11px var(--mono); }
+.md .wseg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); gap: 2px; }
+.md .wseg button { border: 0; background: none; color: var(--muted); font: 550 11.5px var(--sans); padding: 2px 8px; border-radius: 6px;
+  transition: background .12s, color .12s; }
+.md .wseg button.active { background: var(--raised); color: var(--text); box-shadow: var(--shadow-sm); }
+.md .copy-btn, .md .wact { border: 0; background: none; color: var(--muted); font: 500 11.5px var(--sans); padding: 3px 7px; border-radius: 6px;
   display: inline-flex; align-items: center; gap: 4px; transition: color .15s, background .15s; }
-.md .copy-btn:hover { color: var(--text); background: var(--hover); }
+.md .copy-btn:hover, .md .wact:hover { color: var(--text); background: var(--hover); }
 .md .copy-btn.copied { color: var(--ok); }
+.md .widget-stage { background: var(--bg); position: relative; }
+.md .widget-card[data-mode=code] .widget-stage { display: none; }
+.md .widget-card[data-mode=preview] .widget-code { display: none; }
+.md .widget-frame { display: block; width: 100%; height: 320px; border: 0; background: transparent; transition: height .15s ease; }
+.md .widget-building { padding: 20px 16px; display: flex; align-items: center; gap: 9px; font: 500 13px var(--sans); color: var(--muted); }
 .md pre { background: var(--code); border: 1px solid var(--border); padding: 13px 16px; border-radius: 10px; overflow-x: auto; margin: 0 0 .9em; }
-.md .codeblock pre { border: 0; border-radius: 0; margin: 0; background: transparent; }
+.md .codeblock pre, .md .widget-code pre { border: 0; border-radius: 0; margin: 0; background: transparent; }
 .md pre code { background: none; border: 0; padding: 0; font-size: 13px; line-height: 1.55; }
 .md blockquote { margin: 0 0 .75em; padding: 2px 0 2px 14px; border-left: 3px solid var(--accent); color: var(--muted); }
 .md table { border-collapse: separate; border-spacing: 0; margin: 0 0 .9em; font-size: 14px; display: block; overflow-x: auto;
@@ -245,6 +259,17 @@ body.busy .uacts { display: none; }
 .md a { color: var(--accent-text); text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 2px; }
 .md a:hover { text-decoration-color: currentColor; }
 .md hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
+
+/* expanded widget modal */
+#widgetview { position: fixed; inset: 0; z-index: 35; display: none; align-items: center; justify-content: center; padding: 20px;
+  background: color-mix(in srgb, #000 55%, transparent); backdrop-filter: blur(3px); }
+#widgetview.show { display: flex; }
+#widgetview .panel { width: min(1240px, 95vw); height: min(860px, 90vh); display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--border-strong); border-radius: 16px; box-shadow: var(--shadow-pop); overflow: hidden; }
+#widgetview .top { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--panel); }
+#widgetview .top h3 { margin: 0; font-size: 14px; font-weight: 650; }
+#widgetview .stage { flex: 1; min-height: 0; background: var(--bg); }
+#widgetview iframe { width: 100%; height: 100%; border: 0; display: block; }
 .cursor > :last-child::after, .cursor:empty::after { content: ""; display: inline-block; width: .45em; height: 1.05em; margin-left: 2px;
   vertical-align: -3px; border-radius: 1px; background: var(--accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
@@ -418,7 +443,9 @@ footer { padding: 0 20px 14px; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
 </style>
+<link rel="stylesheet" href="katex.min.css">
 <script src="marked.js"></script>
+<script src="katex.min.js"></script>
 </head>
 <body>
 <aside id="sidebar">
@@ -518,6 +545,10 @@ footer { padding: 0 20px 14px; }
   <div class="top"><h3>Profile changes</h3><span class="since"></span><button class="ghost" id="undo">Undo these changes</button><button class="ghost" id="diff-close">Close</button></div>
   <div class="body"></div>
 </div></div>
+<div id="widgetview"><div class="panel">
+  <div class="top"><h3 id="widgetview-title">Interactive view</h3><span class="spacer"></span><button class="ghost" id="widgetview-reload">Reload</button><button class="ghost" id="widgetview-close">Close</button></div>
+  <div class="stage" id="widgetview-stage"></div>
+</div></div>
 <div id="fatal"><div><span class="logo big"></span><h2>Not connected</h2><p>Open the URL that <code>hollow --web</code> printed in the terminal.</p></div></div>
 
 <script>
@@ -539,6 +570,9 @@ const ICON = {
   retry: svg('<path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/>', 15),
   check: svg('<path d="M5 13l4 4L19 7"/>', 15),
   copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 12),
+  expand: svg('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>', 12),
+  reload: svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>', 12),
+  spark: svg('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>', 12),
 };
 
 // ---- token: passed in the URL fragment, kept for this tab only ----------------------------------
@@ -585,10 +619,31 @@ function toast(text) {
 // ---- light/dark: follows the system until the button picks one ----------------------------------
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 const isDark = () => (document.documentElement.dataset.theme || (darkQuery.matches ? "dark" : "light")) === "dark";
+const THEME_VARS = ["--bg", "--panel", "--raised", "--text", "--muted", "--faint", "--border", "--border-strong", "--hover", "--accent", "--accent-2", "--accent-soft", "--accent-text", "--ok", "--bad", "--warn", "--mono", "--sans"];
+function readThemeVars() {
+  const cs = getComputedStyle(document.documentElement);
+  const vars = {};
+  for (const name of THEME_VARS) vars[name] = cs.getPropertyValue(name).trim();
+  return vars;
+}
+function themeCssText(vars, dark) {
+  return `:root{color-scheme:${dark ? "dark" : "light"};${Object.entries(vars).map(([k, v]) => `${k}:${v};`).join("")}}`;
+}
+function syncWidgetThemes() {
+  const frames = document.querySelectorAll("iframe.widget-frame");
+  if (!frames.length) return;
+  const vars = readThemeVars();
+  const dark = isDark();
+  frames.forEach((frame) => {
+    try { frame.contentWindow?.postMessage({ type: "hollow-theme", dark, vars }, "*"); } catch { /* ignore */ }
+  });
+}
+
 function paintThemeButton() {
   const button = $("#theme");
   button.innerHTML = isDark() ? ICON.sun : ICON.moon;
   button.title = isDark() ? "Light theme" : "Dark theme";
+  syncWidgetThemes();
 }
 $("#theme").onclick = () => {
   const next = isDark() ? "light" : "dark";
@@ -603,14 +658,59 @@ $("#theme").onclick = () => {
 darkQuery.addEventListener("change", paintThemeButton);
 paintThemeButton();
 
-// ---- markdown: marked.js (next to this page), with raw HTML shown as text -----------------------
+// ---- markdown, KaTeX math & sandboxed interactive widgets (HTML / D3.js / SVG) ------------------
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const SAFE_URL = /^(https?:|mailto:)/i;
-// This page holds the token for an API that runs shell commands, so nothing the model writes may become live
-// HTML: raw HTML is escaped, and only http(s)/mailto links are kept.
+const WIDGET_AUTO = new Set(["widget", "d3", "interactive", "ui", "html-ui", "html-preview", "svg"]);
+const WIDGET_HTML = new Set(["html", "htm"]);
+const INTERACTIVE_HTML_RE = /<(?:!doctype|html|script|style|svg|canvas|button|input|select|textarea|form)\b/i;
+
+function renderMath(tex, displayMode) {
+  if (!window.katex) return esc(displayMode ? `$$${tex}$$` : `$${tex}$`);
+  try {
+    const html = katex.renderToString(tex.trim(), { displayMode, throwOnError: false, strict: false, trust: false });
+    return displayMode ? `<div class="math-block">${html}</div>` : html;
+  } catch {
+    return esc(tex);
+  }
+}
+
+let renderStreaming = false;
+let widgetSeq = 0;
+
+// This page holds the token for an API that runs shell commands, so raw inline HTML in Markdown is always
+// escaped, and interactive widgets (HTML/D3/SVG) run ONLY inside opaque-origin sandbox="allow-scripts" iframes
+// (no allow-same-origin, CSP default-src 'none') that cannot read sessionStorage, DOM, or call /api/.
 const md = window.marked && new marked.Marked({
   gfm: true,
   breaks: true,
+  extensions: [
+    {
+      name: "mathBlock",
+      level: "block",
+      start(src) { return src.search(/\$\$|\\\[/); },
+      tokenizer(src) {
+        const match = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])(?:\s*(?:\n|$))/.exec(src);
+        if (!match) return;
+        return { type: "mathBlock", raw: match[0], text: (match[1] ?? match[2] ?? "").trim() };
+      },
+      renderer(token) { return renderMath(token.text, true); },
+    },
+    {
+      name: "mathInline",
+      level: "inline",
+      start(src) { return src.search(/\$|\\\(/); },
+      tokenizer(src) {
+        let match = /^\\\(([^\n]+?)\\\)/.exec(src);
+        if (match) return { type: "mathInline", raw: match[0], text: match[1], display: false };
+        match = /^\$\$([^$\n]+?)\$\$/.exec(src);
+        if (match) return { type: "mathInline", raw: match[0], text: match[1], display: true };
+        match = /^\$(?!\$|\s)((?:\\\$|[^$\n`])+?)(?<!\s)\$(?![0-9A-Za-z_])/.exec(src);
+        if (match) return { type: "mathInline", raw: match[0], text: match[1], display: false };
+      },
+      renderer(token) { return renderMath(token.text, Boolean(token.display)); },
+    },
+  ],
   renderer: {
     html({ text }) { return esc(text); },
     heading({ tokens, depth }) {
@@ -618,8 +718,34 @@ const md = window.marked && new marked.Marked({
       return `<h${level}>${this.parser.parseInline(tokens)}</h${level}>`;
     },
     code({ text, lang }) {
-      const tag = (lang || "").trim().split(/\s+/)[0];
-      return `<div class="codeblock"><div class="codebar"><span>${esc(tag || "code")}</span>` +
+      const rawTag = (lang || "").trim().split(/\s+/)[0].toLowerCase();
+      const isAuto = WIDGET_AUTO.has(rawTag);
+      const isHtml = WIDGET_HTML.has(rawTag);
+      if (isAuto || isHtml) {
+        const defaultPreview = isAuto || INTERACTIVE_HTML_RE.test(text);
+        const mode = defaultPreview ? "preview" : "code";
+        const kind = rawTag === "d3" ? "d3" : rawTag === "svg" ? "svg" : rawTag === "html" || rawTag === "htm" ? "html" : "widget";
+        const wid = `w-${++widgetSeq}`;
+        const stageInner = renderStreaming && defaultPreview
+          ? `<div class="widget-building"><span class="spin"></span><span>Building interactive ${esc(kind)}…</span></div>`
+          : "";
+        return `<div class="widget-card" data-wid="${wid}" data-kind="${esc(kind)}" data-mode="${mode}">` +
+          `<div class="widget-bar">` +
+            `<span class="widget-badge">${ICON.spark}<span>${esc(rawTag)}</span></span>` +
+            `<span class="grow"></span>` +
+            `<div class="wseg">` +
+              `<button type="button" data-wmode="preview" class="${mode === "preview" ? "active" : ""}">Preview</button>` +
+              `<button type="button" data-wmode="code" class="${mode === "code" ? "active" : ""}">Code</button>` +
+            `</div>` +
+            `<button type="button" class="wact" data-wreload title="Reload">${ICON.reload}</button>` +
+            `<button type="button" class="wact" data-wexpand title="Expand">${ICON.expand}</button>` +
+            `<button type="button" class="copy-btn" data-copy>${ICON.copy}<span>Copy</span></button>` +
+          `</div>` +
+          `<div class="widget-stage">${stageInner}</div>` +
+          `<div class="widget-code"><pre><code>${esc(text)}</code></pre></div>` +
+        `</div>`;
+      }
+      return `<div class="codeblock"><div class="codebar"><span>${esc(rawTag || "code")}</span><span class="grow"></span>` +
         `<button type="button" class="copy-btn" data-copy>${ICON.copy}<span>Copy</span></button></div>` +
         `<pre><code>${esc(text)}</code></pre></div>`;
     },
@@ -632,16 +758,200 @@ const md = window.marked && new marked.Marked({
     },
   },
 });
-function markdown(src) {
+function markdown(src, streaming = false) {
   if (!md) return `<p style="white-space: pre-wrap">${esc(String(src))}</p>`;
-  return md.parse(String(src));
+  renderStreaming = streaming;
+  try {
+    return md.parse(String(src));
+  } finally {
+    renderStreaming = false;
+  }
 }
 
-// copy button delegation for rendered code blocks
+// ---- sandboxed widget runtime (D3.js + HTML + SVG inside opaque-origin srcdoc iframe) -----------
+let d3Source = null;
+let d3Promise = null;
+function loadD3() {
+  if (d3Source !== null) return Promise.resolve(d3Source);
+  if (!d3Promise) {
+    d3Promise = fetch("d3.min.js")
+      .then((r) => (r.ok ? r.text() : ""))
+      .catch(() => "")
+      .then((text) => (d3Source = text));
+  }
+  return d3Promise;
+}
+
+function buildWidgetDoc(id, kind, code, d3Code, fillHeight = false) {
+  const vars = readThemeVars();
+  const dark = isDark();
+  const safeD3 = d3Code && kind !== "svg" ? `<script>${d3Code.replace(/<\/script/gi, "<\\/script")}<\/script>` : "";
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
+  const baseCss = `<style id="hollow-theme">${themeCssText(vars, dark)}</style><style>
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;height:auto;background:var(--bg);color:var(--text);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+body{display:flow-root;padding:${fillHeight ? "18px" : "14px"};overflow-x:auto}
+svg{max-width:100%;height:auto;display:block}
+button,input,select{font:inherit;color:inherit}
+button{padding:5px 11px;border-radius:8px;border:1px solid var(--border-strong);background:var(--raised);cursor:pointer}
+button:hover{border-color:var(--accent);color:var(--accent-text)}
+input[type=range]{accent-color:var(--accent)}
+input[type=text],input[type=number],select{padding:4px 8px;border-radius:7px;border:1px solid var(--border-strong);background:var(--panel)}
+#hollow-err{display:none;margin-top:10px;padding:8px 11px;border-radius:8px;font:12px/1.45 var(--mono);color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent);white-space:pre-wrap}
+</style>`;
+  const bridge = `<script>
+(function(){
+  var id=${JSON.stringify(id)};
+  var fill=${fillHeight ? "true" : "false"};
+  function showErr(msg){
+    var box=document.getElementById("hollow-err");
+    if(!box){box=document.createElement("div");box.id="hollow-err";document.body.appendChild(box);}
+    box.style.display="block";
+    box.textContent=(box.textContent?box.textContent+"\\n":"")+String(msg);
+    report();
+  }
+  window.addEventListener("error",function(e){showErr(e.message||"Script error");});
+  window.addEventListener("unhandledrejection",function(e){showErr((e.reason&&e.reason.message)||e.reason||"Unhandled rejection");});
+  window.addEventListener("message",function(e){
+    var d=e.data;
+    if(!d||d.type!=="hollow-theme")return;
+    var st=document.getElementById("hollow-theme");
+    if(st&&d.vars){
+      var css=":root{color-scheme:"+(d.dark?"dark":"light")+";"+Object.keys(d.vars).map(function(k){return k+":"+d.vars[k]+";"}).join("")+"}";
+      st.textContent=css;
+    }
+    window.dispatchEvent(new CustomEvent("hollow-theme",{detail:{dark:!!d.dark,vars:d.vars||{}}}));
+  });
+  var timer=0,lastH=0;
+  function measure(){
+    var b=document.body;
+    if(!b)return 0;
+    return Math.ceil(Math.max(b.getBoundingClientRect().height,b.scrollHeight));
+  }
+  function report(){
+    if(fill)return;
+    clearTimeout(timer);
+    timer=setTimeout(function(){
+      var h=measure();
+      if(h>0&&h!==lastH){lastH=h;parent.postMessage({type:"hollow-widget-height",id:id,height:h},"*");}
+    },30);
+  }
+  if(!fill){
+    function watch(){
+      report();
+      if(typeof ResizeObserver!=="undefined"&&document.body){new ResizeObserver(report).observe(document.body);}
+    }
+    if(document.body)watch();else document.addEventListener("DOMContentLoaded",watch);
+    window.addEventListener("load",report);
+    setTimeout(report,80);setTimeout(report,320);
+  }
+})();
+<\/script>`;
+
+  const trimmed = code.trim();
+  if (kind === "svg") {
+    return `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseCss}<style>body{display:grid;place-items:center}</style></head><body>${code}${bridge}</body></html>`;
+  }
+  if (kind === "d3" && !trimmed.startsWith("<")) {
+    const safeJs = code.replace(/<\/script/gi, "<\\/script");
+    return `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseCss}${safeD3}</head><body><div id="app"></div>${bridge}<script>(async function(){const root=document.getElementById("app");const container=root;\n${safeJs}\n})();<\/script></body></html>`;
+  }
+  if (/^<!doctype\b|^<html\b/i.test(trimmed)) {
+    const injectHead = `${csp}${baseCss}${safeD3}`;
+    let doc = /<head\b[^>]*>/i.test(code) ? code.replace(/<head\b[^>]*>/i, (m) => m + injectHead) : injectHead + code;
+    doc = /<\/body>/i.test(doc) ? doc.replace(/<\/body>/i, bridge + "</body>") : doc + bridge;
+    return doc;
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseCss}${safeD3}</head><body>${code}${bridge}</body></html>`;
+}
+
+async function mountWidget(card, force = false) {
+  const stage = card.querySelector(".widget-stage");
+  if (!stage) return;
+  if (!force && stage.querySelector("iframe.widget-frame")) return;
+  const kind = card.dataset.kind || "widget";
+  const wid = card.dataset.wid || `w-${++widgetSeq}`;
+  const code = card.querySelector(".widget-code pre code")?.textContent ?? "";
+  stage.replaceChildren(el("div", "widget-building", ""));
+  const building = stage.firstElementChild;
+  building.append(el("span", "spin"), el("span", null, `Loading ${kind}…`));
+  const d3Code = kind === "svg" ? "" : await loadD3();
+  if (!card.isConnected) return;
+  const iframe = el("iframe", "widget-frame");
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.dataset.wid = wid;
+  iframe.srcdoc = buildWidgetDoc(wid, kind, code, d3Code, false);
+  stage.replaceChildren(iframe);
+}
+
+function hydrateWidgets(root = transcript) {
+  root.querySelectorAll(".widget-card[data-mode=preview]").forEach((card) => { mountWidget(card, false); });
+}
+
+window.addEventListener("message", (e) => {
+  const data = e.data;
+  if (!data || data.type !== "hollow-widget-height" || typeof data.id !== "string" || typeof data.height !== "number") return;
+  document.querySelectorAll(`iframe.widget-frame[data-wid="${CSS.escape(data.id)}"]`).forEach((frame) => {
+    if (frame.contentWindow !== e.source) return;
+    const h = Math.max(96, Math.min(860, Math.ceil(data.height)));
+    if (frame.style.height !== `${h}px`) frame.style.height = `${h}px`;
+  });
+});
+
+// expanded widget modal
+let modalWidget = null;
+async function openWidgetModal(kind, code) {
+  modalWidget = { kind, code };
+  $("#widgetview-title").textContent = `Interactive ${kind}`;
+  const stage = $("#widgetview-stage");
+  stage.replaceChildren();
+  $("#widgetview").classList.add("show");
+  const d3Code = kind === "svg" ? "" : await loadD3();
+  if (!modalWidget) return;
+  const iframe = el("iframe", "widget-frame");
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.srcdoc = buildWidgetDoc("modal", kind, code, d3Code, true);
+  stage.replaceChildren(iframe);
+}
+function closeWidgetModal() {
+  modalWidget = null;
+  $("#widgetview").classList.remove("show");
+  $("#widgetview-stage").replaceChildren();
+}
+$("#widgetview-close").onclick = closeWidgetModal;
+$("#widgetview-reload").onclick = () => modalWidget && openWidgetModal(modalWidget.kind, modalWidget.code);
+$("#widgetview").addEventListener("click", (e) => { if (e.target.id === "widgetview") closeWidgetModal(); });
+
+// delegated actions for code blocks and interactive widgets
 $("#transcript").addEventListener("click", async (e) => {
+  const modeBtn = e.target.closest("button[data-wmode]");
+  if (modeBtn) {
+    const card = modeBtn.closest(".widget-card");
+    const mode = modeBtn.dataset.wmode;
+    card.dataset.mode = mode;
+    card.querySelectorAll("button[data-wmode]").forEach((b) => b.classList.toggle("active", b.dataset.wmode === mode));
+    if (mode === "preview") mountWidget(card, false);
+    return;
+  }
+  const reloadBtn = e.target.closest("button[data-wreload]");
+  if (reloadBtn) {
+    const card = reloadBtn.closest(".widget-card");
+    card.dataset.mode = "preview";
+    card.querySelectorAll("button[data-wmode]").forEach((b) => b.classList.toggle("active", b.dataset.wmode === "preview"));
+    mountWidget(card, true);
+    return;
+  }
+  const expandBtn = e.target.closest("button[data-wexpand]");
+  if (expandBtn) {
+    const card = expandBtn.closest(".widget-card");
+    const kind = card.dataset.kind || "widget";
+    const code = card.querySelector(".widget-code pre code")?.textContent ?? "";
+    openWidgetModal(kind, code);
+    return;
+  }
   const btn = e.target.closest("button[data-copy]");
   if (!btn) return;
-  const code = btn.closest(".codeblock")?.querySelector("pre code")?.textContent ?? "";
+  const code = btn.closest(".codeblock, .widget-card")?.querySelector("pre code")?.textContent ?? "";
   try {
     await navigator.clipboard.writeText(code);
   } catch {
@@ -742,8 +1052,9 @@ async function rerun(index, text) {
 }
 function addMarkdown(text, parent = transcript) {
   const node = el("div", "md");
-  node.innerHTML = markdown(text);
+  node.innerHTML = markdown(text, false);
   parent.append(node);
+  hydrateWidgets(node);
   return node;
 }
 function addNotice(text, error = false, parent = transcript) { parent.append(el("div", error ? "notice error" : "notice", text)); }
@@ -799,7 +1110,7 @@ function setToolResult(box, result) {
   box.append(el("pre", "out", result.replace(/\n?\[exit_code=0\]\s*$/, "") || "(no output)"));
 }
 
-const SUGGESTIONS = ["Summarize this project", "What's in this directory?", "Find the TODOs in the code", "Redesign your own web UI"];
+const SUGGESTIONS = ["Summarize this project", "Build an interactive D3 visualization", "Explain Fourier transform with math & a live widget", "Redesign your own web UI"];
 function modelDisplayName(slug) {
   const hit = options?.models?.find((m) => m.slug === slug);
   return hit?.name || slug || "default";
@@ -889,14 +1200,15 @@ function scope(event) {
   return event.task ? live.tasks[event.task] || null : live;
 }
 function newScope(box) { return { box, textEl: null, buf: "", tool: null, thinking: null, queued: false }; }
-function flushText(ctx) {
+function flushText(ctx, streaming = true) {
   ctx.queued = false;
   if (!ctx.textEl) return;
-  keepBottom(() => { ctx.textEl.innerHTML = markdown(ctx.buf); });
+  keepBottom(() => { ctx.textEl.innerHTML = markdown(ctx.buf, streaming); });
 }
 function endText(ctx) {
   if (!ctx.textEl) return;
-  flushText(ctx);
+  flushText(ctx, false);
+  hydrateWidgets(ctx.textEl);
   ctx.textEl.classList.remove("cursor");
   ctx.textEl = null;
 }
@@ -1614,6 +1926,7 @@ async function stopTurn() {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     $("#diffview").classList.remove("show");
+    closeWidgetModal();
     closePopovers();
     closeAc();
   }

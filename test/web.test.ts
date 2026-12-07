@@ -172,13 +172,23 @@ test("the profile's ui/ replaces the built-in page; /_safe/ keeps it", async (t)
   assert.match(builtin.body, /<title>hollow<\/title>/);
   assert.match(builtin.body, /\/_hollow\/live\.js/);
   assert.match(String(builtin.headers["content-security-policy"]), /default-src 'self'/);
-  // the Markdown renderer is served next to the page, from both / and /_safe/
+  // bundled renderers (marked, D3.js, KaTeX) are served next to the page, from both / and /_safe/
   assert.match(builtin.body, /<script src="marked\.js"><\/script>/);
-  for (const url of ["/marked.js", "/_safe/marked.js"]) {
-    const marked = await request("GET", url);
-    assert.equal(marked.status, 200);
-    assert.match(String(marked.headers["content-type"]), /text\/javascript/);
-    assert.match(String(marked.body), /marked v\d+/);
+  assert.match(builtin.body, /<script src="katex\.min\.js"><\/script>/);
+  assert.match(builtin.body, /<link rel="stylesheet" href="katex\.min\.css">/);
+  for (const [url, type, pattern] of [
+    ["/marked.js", /text\/javascript/, /marked v\d+/],
+    ["/_safe/marked.js", /text\/javascript/, /marked v\d+/],
+    ["/d3.min.js", /text\/javascript/, /d3/],
+    ["/_safe/d3.min.js", /text\/javascript/, /d3/],
+    ["/katex.min.js", /text\/javascript/, /katex/i],
+    ["/katex.min.css", /text\/css/, /\.katex/],
+    ["/fonts/KaTeX_Main-Regular.woff2", /font\/woff2/, /./],
+  ] as const) {
+    const asset = await request("GET", url);
+    assert.equal(asset.status, 200, url);
+    assert.match(String(asset.headers["content-type"]), type, url);
+    assert.match(String(asset.body), pattern, url);
   }
 
   fs.mkdirSync(path.join(profile, "ui", "lib"), { recursive: true });

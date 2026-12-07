@@ -114,7 +114,7 @@ Ask the AI to change the web UI ("add a dark/light switch", "show token use per 
 - Open pages reload by themselves when a file in `ui/` changes, so you watch the AI's edits land.
 - **`/_safe/` always serves the built-in page.** If the AI breaks its UI, open `http://127.0.0.1:<port>/_safe/` (printed at startup), tell it what's wrong, and it fixes `ui/` while you watch.
 - Each profile has its own UI, so `/profile` switches the page too. Remove `ui/` to go back to the built-in page.
-- Pages may not load anything from other origins (a Content-Security-Policy blocks CDNs), so libraries have to be saved into `ui/`.
+- Pages may not load anything from other origins (a Content-Security-Policy blocks CDNs), so libraries have to be saved into `ui/`. The built-in page bundles [marked](https://github.com/markedjs/marked) (MIT), [D3.js](https://d3js.org/) (ISC, `src/web/d3.min.js`), and [KaTeX](https://katex.org/) (MIT, `src/web/katex.min.js`, `katex.min.css`, `fonts/*.woff2`). Raw inline HTML in Markdown is escaped, while fenced `widget`, `d3`, `html`, and `svg` blocks render live inside opaque-origin `sandbox="allow-scripts"` iframes (no `allow-same-origin`, `default-src 'none'`) with D3.js and theme variables injected — so the AI can build interactive visualizations and mini-apps directly in replies without ever touching the page's command token. KaTeX renders `$...$`, `$$...$$`, `\(...\)`, and `\[...\]` math.
 
 ## Group chat: claude and agy
 
