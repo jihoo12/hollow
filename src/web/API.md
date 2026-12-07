@@ -47,7 +47,7 @@ Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token),
 | Method | Path | Body | Reply |
 | --- | --- | --- | --- |
 | GET | `/api/state` | | the state object below |
-| GET | `/api/options` | | `{models: [{slug, name}], efforts: [...], error?}`: what the account offers (may be slow) |
+| GET | `/api/options` | | `{models: [{slug, name, efforts?}], efforts: [...], error?}`: what the account offers (may be slow) |
 | GET | `/api/events` | | server-sent events (below) |
 | POST | `/api/send` | `{text}` | 202 `{ok: true}`: starts a turn |
 | POST | `/api/edit` | `{index, text}` | 202 `{ok: true}`: replaces the user message at `index` and everything after it, then runs `text` |

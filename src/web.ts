@@ -363,11 +363,21 @@ export class WebApp {
     const result: Record<string, unknown> = { models: [], efforts: [...EFFORT_LEVELS] };
     if (!this.credentials) return result;
     try {
-      result.models = (await oauth.listModels(this.credentials)).map(([slug, name]) => ({ slug, name }));
+      const catalog = await oauth.fetchModelCatalog(this.credentials);
+      const parseEfforts = (item: oauth.CatalogModel): string[] =>
+        (item.supported_reasoning_levels ?? [])
+          .filter((entry): entry is Record<string, unknown> => isRecord(entry) && typeof entry.effort === "string")
+          .map((entry) => entry.effort as string)
+          .filter((level) => (EFFORT_LEVELS as readonly string[]).includes(level));
+      result.models = catalog
+        .filter((item) => item.visibility === "list")
+        .map((item) => {
+          const efforts = parseEfforts(item);
+          return { slug: item.slug, name: item.display_name || item.slug, ...(efforts.length ? { efforts } : {}) };
+        });
       const model = sessionModel(this.args, this.authMode, this.session);
-      const supported = ((await oauth.supportedEfforts(this.credentials, model)) ?? []).filter((level) =>
-        (EFFORT_LEVELS as readonly string[]).includes(level),
-      );
+      const active = catalog.find((item) => item.slug === model);
+      const supported = active ? parseEfforts(active) : [];
       if (supported.length) result.efforts = supported;
     } catch (error) {
       result.error = errorText(error);
