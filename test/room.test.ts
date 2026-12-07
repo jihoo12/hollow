@@ -59,8 +59,7 @@ test("an agent is caught up on what it missed, with the room note when it starts
   const prompt = room.promptFor("claude", messages, 0, true, "NOTE");
   assert.equal(
     prompt,
-    "NOTE\n\nMessages since you last spoke:\n\n[user]: build it\n\n[hollow]: (ran bash: make)\n\n[hollow]: Built. @claude please review\n\n" +
-      "You were mentioned: it's your turn.",
+    "NOTE\n\n[user]: build it\n\n[hollow]: Built. @claude please review",
   );
   const later = [...messages, { role: "assistant", speaker: "claude", content: "looks fine" }, { role: "user", content: "thanks, now test it" }];
   assert.equal(room.promptFor("claude", later, 6, false, "NOTE"), "thanks, now test it");
@@ -204,7 +203,7 @@ test("a group chat: mentions, hand-offs, catching up, resuming, and the default 
   // 1: claude answers, then hands over to hollow, which sees claude's reply as a user message
   const claudeCalls = calls(bin, "claude");
   assert.equal(claudeCalls[0].argv[0], "-p");
-  assert.match(claudeCalls[0].argv[1], /^\[hollow\] You are "claude" in a group chat[\s\S]*\n\n@claude check the code$/);
+  assert.match(claudeCalls[0].argv[1], /^\[group chat with the user and [\s\S]*\n\n@claude check the code$/);
   assert.ok(claudeCalls[0].argv.includes("--permission-mode"));
   assert.ok(!claudeCalls[0].argv.includes("--resume"));
   assert.match(err, /── claude ──[\s\S]*\$ ls[\s\S]*── hollow ──/);
@@ -216,7 +215,7 @@ test("a group chat: mentions, hand-offs, catching up, resuming, and the default 
   // 2: agy starts fresh: the room note and the whole transcript; its model is passed
   const agyCalls = calls(bin, "agy");
   const agyPrompt = agyCalls[0].argv[1];
-  assert.match(agyPrompt, /^\[hollow\] You are "agy" in a group chat/);
+  assert.match(agyPrompt, /^\[group chat with the user and hollow, claude, in this folder\./);
   assert.match(agyPrompt, /\[claude\]: I looked\.[\s\S]*\[hollow\]: Tests pass\.[\s\S]*\[user\]: @agy what do you think\?/);
   assert.deepEqual(agyCalls[0].argv.slice(-2), ["--model", "gemini-x"]);
 
@@ -227,7 +226,7 @@ test("a group chat: mentions, hand-offs, catching up, resuming, and the default 
 
   // 4: claude resumes and only gets what it missed
   assert.ok(claudeCalls[1].argv.includes("--resume") && claudeCalls[1].argv.includes("c-1"));
-  assert.match(claudeCalls[1].argv[1], /^Messages since you last spoke:\n\n\[hollow\]: Tests pass\.\n\n\[user\]: @agy/);
+  assert.match(claudeCalls[1].argv[1], /^\[hollow\]: Tests pass\.\n\n\[user\]: @agy/);
   assert.doesNotMatch(claudeCalls[1].argv[1], /I looked/); // its own message
 
   assert.match(out, /\* @claude/);

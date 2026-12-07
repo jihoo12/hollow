@@ -11,6 +11,7 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -30,8 +31,9 @@ import * as ui from "./ui.ts";
 export const HOLLOW = "hollow";
 export const EXTERNAL = ["claude", "agy"] as const;
 export const DEFAULT_HANDOFFS = 4;
-const MESSAGE_CHARS = 6_000; // per message, when catching an agent up
-const CATCH_UP_MESSAGES = 40; // at most, for an agent that starts fresh
+const USER_CHARS = 6_000; // per user message, when catching an agent up
+const REPLY_CHARS = 2_000; // per message from another agent: it shares the folder and can look for itself
+const CATCH_UP_MESSAGES = 20; // at most, for an agent that starts fresh
 
 export interface AgentConfig {
   command: string;
@@ -121,14 +123,9 @@ export function route(text: string, session: Session, everyone: Participant[]): 
   };
 }
 
-export function roomNote(name: string, everyone: string[], cwd: string): string {
+export function roomNote(name: string, everyone: string[]): string {
   const others = everyone.filter((other) => other !== name).join(", ");
-  return (
-    `[hollow] You are "${name}" in a group chat between the user and AI agents (${others}), run by hollow, a local ` +
-    `agent harness. You all work in the same folder (${cwd}). Messages from the others reach you as "[name]: text"; ` +
-    "your reply is shown to everyone. Write @name in your reply to hand the conversation to another agent, only " +
-    "when you need them. Keep replies concise."
-  );
+  return `[group chat with the user and ${others}, in this folder. "[name]: text" is someone else's message; @name in your reply hands over.]`;
 }
 
 /** One transcript message as another agent reads it, or null to leave it out. */
@@ -137,24 +134,14 @@ function asLine(message: Message): string | null {
   const text = String(message.content ?? "");
   if (message.role === "user") {
     if (text.startsWith(NOTE_PREFIX)) return null;
-    return `[user]: ${truncate(text).slice(0, MESSAGE_CHARS)}`;
+    return `[user]: ${clip(text, USER_CHARS)}`;
   }
-  const speaker = message.speaker ?? HOLLOW;
-  const ran = (message.tool_calls ?? []).map((call) => {
-    const fn = call.function;
-    let detail = fn.arguments;
-    try {
-      const parsed = JSON.parse(fn.arguments);
-      if (fn.name === "bash" && typeof parsed.command === "string") detail = parsed.command;
-    } catch {
-      // keep the raw arguments
-    }
-    return `${fn.name}: ${detail.split("\n")[0].slice(0, 200)}`;
-  });
-  if (!text.trim() && !ran.length) return null;
-  const tools = ran.length ? `${text.trim() ? "\n" : ""}(ran ${ran.join("; ")})` : "";
-  return `[${speaker}]: ${text.slice(0, MESSAGE_CHARS)}${tools}`;
+  // Only what was said: the tool calls behind it stay out, since the files they touched are there to look at.
+  if (!text.trim()) return null;
+  return `[${message.speaker ?? HOLLOW}]: ${clip(text.trim(), REPLY_CHARS)}`;
 }
+
+const clip = (text: string, chars: number) => (text.length > chars ? `${text.slice(0, chars)} …[cut]` : text);
 
 /**
  * What to send an agent: the transcript it hasn't seen (minus its own messages). A lone user message is
@@ -167,7 +154,7 @@ export function promptFor(name: string, messages: Message[], seen: number, fresh
   const last = unseen.at(-1);
   let body: string;
   if (lines.length === 1 && last?.role === "user") body = String(last.content);
-  else body = `Messages since you last spoke:\n\n${lines.join("\n\n")}` + (last?.role === "user" ? "" : `\n\nYou were mentioned: it's your turn.`);
+  else body = lines.join("\n\n");
   return fresh ? `${note}\n\n${body}` : body;
 }
 
@@ -334,10 +321,22 @@ export function cliArgs(name: string, prompt: string, conversation: string | nul
   }
   return [
     "-p", prompt, "--output-format", "stream-json",
+    ...nodeDir().flatMap((dir) => ["--add-dir", dir]),
     ...(conversation ? ["--conversation", conversation] : []),
     ...(config.model ? ["--model", config.model] : []),
     ...config.args,
   ];
+}
+
+/**
+ * agy runs commands in a sandbox that sees only the workspace, so a Node.js installed under the home folder
+ * (nvm, fnm, volta and the like) is missing there: let it see the one running hollow.
+ */
+export function nodeDir(): string[] {
+  const prefix = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
+  const home = os.homedir();
+  const inside = (dir: string, parent: string) => dir === parent || dir.startsWith(parent + path.sep);
+  return inside(prefix, home) && !inside(process.cwd(), prefix) ? [prefix] : [];
 }
 
 /** Run an agent's CLI, streaming its events to the current front end. Stop kills it and everything it started. */
@@ -453,7 +452,7 @@ async function externalTurn(
   const transcript = [...base, ...added];
   const fresh = !known.conversation;
   const everyone = participants(args, session).filter((participant) => participant.available).map((participant) => participant.name);
-  const prompt = promptFor(name, transcript, fresh ? 0 : known.seen, fresh, roomNote(name, everyone, process.cwd()));
+  const prompt = promptFor(name, transcript, fresh ? 0 : known.seen, fresh, roomNote(name, everyone));
   const recorder = new Recorder(ui.current());
   const saved = checkpointProfile(args, session, `before ${name}: ${prompt.split(/\s+/).join(" ").slice(-60)}`);
   const authMode = authModeOf(credentials);
