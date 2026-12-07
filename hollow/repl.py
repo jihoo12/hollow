@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import select
 import sys
 from typing import Callable
 
@@ -18,6 +20,64 @@ from .sessions import (
     EFFORT_LEVELS, activate_session, normalize_effort, print_sessions, replace_messages, run_session_turn,
     session_effort, session_model, show_session_id,
 )
+
+
+BLOCK = '"""'
+PASTE_WAIT = 0.03  # seconds: lines arriving this fast after Enter are part of a paste
+
+
+class Cancelled(Exception):
+    """Ctrl+C while writing a multi-line message: drop it, keep the REPL."""
+
+
+def pending_input(wait: float = PASTE_WAIT) -> bool:
+    """True if more typed or pasted input is already waiting on a terminal."""
+    if os.name == "nt" or not sys.stdin.isatty():
+        return False
+    try:
+        return bool(select.select([sys.stdin], [], [], wait)[0])
+    except (OSError, ValueError):
+        return False
+
+
+def read_message(read: Callable[[str], str] | None = None, pending: Callable[[], bool] | None = None) -> str:
+    """Read one message, which may span lines.
+
+    - a line starting with three double quotes opens a block, closed by a line ending with them
+    - a line ending with a backslash continues on the next line
+    - lines pasted together are kept together
+    """
+    read = read or input
+    pending = pending or pending_input
+    first = read("\n> ")
+    if first.lstrip().startswith(BLOCK):
+        text = first.lstrip()[len(BLOCK):]
+        if text.rstrip().endswith(BLOCK):
+            return text.rstrip()[: -len(BLOCK)]
+        lines = [text] if text.strip() else []
+        try:
+            while True:
+                line = read("... ")
+                if line.rstrip().endswith(BLOCK):
+                    lines.append(line.rstrip()[: -len(BLOCK)])
+                    break
+                lines.append(line)
+        except KeyboardInterrupt:
+            raise Cancelled() from None
+        return "\n".join(lines).strip("\n")
+    lines = [first]
+    try:
+        while True:
+            if lines[-1].endswith("\\"):
+                lines[-1] = lines[-1][:-1]
+                lines.append(read("... "))
+            elif pending():
+                lines.append(read(""))
+            else:
+                break
+    except KeyboardInterrupt:
+        raise Cancelled() from None
+    return "\n".join(lines)
 
 
 class Repl:
@@ -47,12 +107,16 @@ class Repl:
         effort = session_effort(self.args, self.session) or "default"
         print(
             f"hollow ({model}, {self.auth_mode}, effort={effort}, profile={profile_name(self.args, self.session)})  "
-            "/model  /effort  /profile  /context  /sessions  /resume [id]  /new  /clear  /quit",
+            "/model  /effort  /profile  /context  /sessions  /resume [id]  /new  /clear  /quit  "
+            '(multi-line: \"\"\" ... \"\"\" or end a line with \\)',
             file=sys.stderr,
         )
         while True:
             try:
-                user_input = input("\n> ").strip()
+                user_input = read_message().strip()
+            except Cancelled:
+                print("\n[cancelled]", file=sys.stderr)
+                continue
             except (EOFError, KeyboardInterrupt):
                 print()
                 return

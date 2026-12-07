@@ -11,7 +11,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
-from hollow import agent, cli, context, llm, oauth, profiles, sessions, storage, tools
+from hollow import agent, cli, context, llm, oauth, profiles, repl, sessions, storage, tools
 
 
 def jwt(**claims):
@@ -1029,3 +1029,46 @@ class TestContextTool(unittest.TestCase):
         self.assertIn("~100 tokens", agent.context_footer(messages, None, 50))
         self.assertIn("~5,000 tokens", agent.context_footer(messages, 5000, 1000))
         self.assertEqual(agent.context_footer(messages, 5000, 0), "")
+
+
+class TestMultilineInput(unittest.TestCase):
+    def read(self, *lines, pending=()):
+        feed = iter(lines)
+        waiting = iter(pending)
+        return repl.read_message(lambda prompt: next(feed), lambda: next(waiting, False))
+
+    def test_single_line(self):
+        self.assertEqual(self.read("hello"), "hello")
+
+    def test_triple_quote_block_keeps_indentation(self):
+        self.assertEqual(self.read('"""', "def f():", "    return 1", '"""'), "def f():\n    return 1")
+        self.assertEqual(self.read('"""first', "last"'"""'), "first\nlast")
+        self.assertEqual(self.read('"""one line"""'), "one line")
+
+    def test_backslash_continuation(self):
+        self.assertEqual(self.read("first \\", "second"), "first \nsecond")
+
+    def test_pasted_lines_stay_together(self):
+        self.assertEqual(self.read("a", "b", "c", pending=(True, True, False)), "a\nb\nc")
+
+    def test_ctrl_c_in_block_cancels_message(self):
+        def read(prompt):
+            if prompt == "... ":
+                raise KeyboardInterrupt
+            return '"""'
+
+        with self.assertRaises(repl.Cancelled):
+            repl.read_message(read, lambda: False)
+
+    def test_repl_sends_block_as_one_turn(self):
+        args = cli.parse_args(["--sessions-dir", tempfile.mkdtemp(), "--system", ""])
+        sent = []
+        shell = repl.Repl(args, None, sessions.activate_session(args, "api-key", None))
+        with (
+            patch("builtins.input", side_effect=['"""', "line 1", "line 2", '"""', "/quit"]),
+            patch.object(repl, "pending_input", return_value=False),
+            patch.object(repl, "run_session_turn", side_effect=lambda *a: sent.append(a[3])),
+            redirect_stderr(io.StringIO()),
+        ):
+            shell.run()
+        self.assertEqual(sent, ["line 1\nline 2"])
