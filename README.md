@@ -2,13 +2,32 @@
 
 Python 3 표준 라이브러리만 쓰는 경량 AI 에이전트입니다. 모델이 `bash` 도구로 셸 명령을 실행하고 결과를 이어서 처리합니다.
 
+## 구조
+
+```
+hollow/
+  cli.py       # 명령줄 인자, 진입점
+  repl.py      # 대화형 REPL과 슬래시 명령
+  sessions.py  # 세션의 모델/추론 강도/프로필 결정, 턴 실행
+  agent.py     # 에이전트 루프 (모델 호출 → 도구 실행 반복)
+  tools.py     # bash 도구, 프로필 도구 로딩/실행
+  profiles.py  # 프로필과 시스템 프롬프트
+  llm.py       # Chat Completions 클라이언트
+  oauth.py     # Sign in with ChatGPT, Responses API
+  storage.py   # 세션/인증 JSON 저장
+profiles/      # 하네스 프로필 (AI가 직접 고치는 영역)
+tests/
+```
+
+저장소 루트에서 `python3 -m hollow`로 실행합니다.
+
 ## 실행과 인증
 
 ```bash
 export OPENAI_API_KEY="sk-..."        # .env에 적어도 됩니다
-python3 hollow.py                     # 대화형 REPL
-python3 hollow.py "현재 디렉터리의 파일을 보여 줘"
-python3 hollow.py --base-url http://localhost:11434/v1 -m qwen2.5-coder
+python3 -m hollow                     # 대화형 REPL
+python3 -m hollow "현재 디렉터리의 파일을 보여 줘"
+python3 -m hollow --base-url http://localhost:11434/v1 -m qwen2.5-coder
 ```
 
 ### 공식 Sign in with ChatGPT (OAuth)
@@ -16,10 +35,10 @@ python3 hollow.py --base-url http://localhost:11434/v1 -m qwen2.5-coder
 API 키 대신 OpenAI 공식 **Sign in with ChatGPT** OAuth 2.0(PKCE + 동적 앱 등록 `dynamic_agent_client`)으로 연결할 수 있습니다.
 
 ```bash
-python3 hollow.py --login             # 브라우저에서 ChatGPT 앱 연결 동의
-python3 hollow.py --models            # 플랜에서 사용 가능한 모델 목록 조회
-python3 hollow.py "현재 프로젝트를 요약해 줘"
-python3 hollow.py --logout            # 토큰 폐기 및 로컬 인증 삭제
+python3 -m hollow --login             # 브라우저에서 ChatGPT 앱 연결 동의
+python3 -m hollow --models            # 플랜에서 사용 가능한 모델 목록 조회
+python3 -m hollow "현재 프로젝트를 요약해 줘"
+python3 -m hollow --logout            # 토큰 폐기 및 로컬 인증 삭제
 ```
 
 - `--login`을 실행하면 ChatGPT 웹사이트에서 `hollow` 앱 연결 및 플랜 사용 권한(`chatgpt.tokens.use.direct`) 동의 화면이 열립니다.
@@ -51,7 +70,7 @@ profiles/
 - 프로필은 git으로 관리되므로 AI가 바꾼 내용을 `git diff`로 검토하고 되돌릴 수 있습니다.
 
 ```bash
-python3 hollow.py --profile research "..."   # 또는 HOLLOW_PROFILE=research
+python3 -m hollow --profile research "..."   # 또는 HOLLOW_PROFILE=research
 ```
 
 REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <name> [source]`로 현재(또는 지정한) 프로필을 복사해 새 프로필을 만들고 전환합니다. 세션은 사용한 프로필을 기억합니다. 프로필 위치는 `--profiles-dir` 또는 `HOLLOW_PROFILES_DIR`로 바꿀 수 있고, `default`가 없으면 자동으로 만듭니다.
@@ -63,10 +82,10 @@ REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <
 완료한 턴마다 세션을 `.hollow/sessions/`에 JSON으로 저장합니다. `--sessions-dir` 또는 `HOLLOW_SESSIONS_DIR`로 경로를 바꿀 수 있습니다. 시작과 종료 시 세션 ID가 표준 오류에 표시됩니다.
 
 ```bash
-python3 hollow.py --sessions                         # ID, 갱신 시각, 메시지 수, 첫 질문
-python3 hollow.py --resume                           # 최근 세션 (--continue 또는 -c)
-python3 hollow.py --resume 20261206-123000-a1b2       # ID 또는 고유한 접두사
-python3 hollow.py -c "이어서 설명해 줘"
+python3 -m hollow --sessions                         # ID, 갱신 시각, 메시지 수, 첫 질문
+python3 -m hollow --resume                           # 최근 세션 (--continue 또는 -c)
+python3 -m hollow --resume 20261206-123000-a1b2       # ID 또는 고유한 접두사
+python3 -m hollow -c "이어서 설명해 줘"
 ```
 
 REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추론 강도 조회/변경, `/profile`로 프로필 관리, `/sessions`로 세션 목록 보기, `/resume [id]`로 대화 이어가기를 할 수 있습니다. `/new`는 새 ID로 시작하고, `/clear`는 현재 ID의 대화 기록을 비웁니다. `/quit`로 종료합니다.
@@ -74,5 +93,5 @@ REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추�
 `--confirm`은 각 `bash` 명령 실행 전에 확인합니다. `--timeout`의 기본값은 명령당 30초이며 `--max-steps`의 기본값은 턴당 20단계입니다. 오류가 나거나 단계 한도에 도달한 턴은 저장되지 않습니다.
 
 ```bash
-python3 -m unittest -v test_hollow.py
+python3 -m unittest discover -s tests -t .
 ```

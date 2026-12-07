@@ -10,9 +10,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import hollow
-import oauth
-import storage
+from hollow import agent, cli, llm, oauth, profiles, sessions, storage, tools
 
 
 def jwt(**claims):
@@ -27,30 +25,30 @@ def sse(*events):
 
 def invoke(*args):
     with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
-        code = hollow.main(list(args))
+        code = cli.main(list(args))
     return code, stdout.getvalue(), stderr.getvalue()
 
 
 class TestHollow(unittest.TestCase):
     def test_run_bash_basic(self):
-        out = hollow.run_bash("echo hello")
+        out = tools.run_bash("echo hello")
         self.assertIn("hello", out)
         self.assertIn("[exit_code=0]", out)
 
     def test_run_bash_timeout(self):
-        out = hollow.run_bash("sleep 2", timeout=1)
+        out = tools.run_bash("sleep 2", timeout=1)
         self.assertIn("[timed out after 1s]", out)
         self.assertIn("[exit_code=124]", out)
 
     def test_run_bash_truncation(self):
-        out = hollow.run_bash("python3 -c \"print('a' * 25000)\"")
+        out = tools.run_bash("python3 -c \"print('a' * 25000)\"")
         self.assertIn("...[truncated", out)
         self.assertIn("[exit_code=0]", out)
 
     def test_build_initial_messages(self):
-        self.assertEqual(hollow.build_initial_messages(""), [])
+        self.assertEqual(agent.build_initial_messages(""), [])
         self.assertEqual(
-            hollow.build_initial_messages("hi"),
+            agent.build_initial_messages("hi"),
             [{"role": "system", "content": "hi"}],
         )
 
@@ -76,16 +74,16 @@ class TestHollow(unittest.TestCase):
             },
         ]
 
-        messages = hollow.build_initial_messages(hollow.FALLBACK_PROMPT)
+        messages = agent.build_initial_messages(profiles.FALLBACK_PROMPT)
         stdout = io.StringIO()
         stderr = io.StringIO()
 
         with (
-            patch.object(hollow, "call_llm", side_effect=responses) as mock_llm,
+            patch.object(llm, "call_llm", side_effect=responses) as mock_llm,
             patch("sys.stdout", stdout),
             patch("sys.stderr", stderr),
         ):
-            hollow.run_turn(
+            agent.run_turn(
                 messages,
                 "print 42",
                 base_url="http://example.invalid/v1",
@@ -101,14 +99,14 @@ class TestHollow(unittest.TestCase):
         self.assertEqual(messages[4]["content"], "The answer is 42.")
 
     def test_invalid_tool_args_handled_gracefully(self):
-        res = hollow.execute_tool("bash", "{bad json", timeout=5, confirm=False)
+        res = tools.execute_tool("bash", "{bad json", timeout=5, confirm=False)
         self.assertIn("[error] invalid arguments", res)
 
     def test_rollback_on_llm_error(self):
-        messages = hollow.build_initial_messages("sys")
-        with patch.object(hollow, "call_llm", side_effect=RuntimeError("boom")):
+        messages = agent.build_initial_messages("sys")
+        with patch.object(llm, "call_llm", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
-                hollow.run_turn(
+                agent.run_turn(
                     messages,
                     "hello",
                     base_url="http://example.invalid/v1",
@@ -128,7 +126,7 @@ class TestPromptAndSessions(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ, {
             "OPENAI_API_KEY": "test", "HOLLOW_PROFILES_DIR": str(self.profiles),
         }, clear=True))
-        stack.enter_context(patch.object(hollow, "load_dotenv"))
+        stack.enter_context(patch.object(cli, "load_dotenv"))
 
     def cli(self, *args):
         return invoke("--sessions-dir", str(self.directory), *args)
@@ -137,43 +135,43 @@ class TestPromptAndSessions(unittest.TestCase):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.root)
         with patch.dict(os.environ, {"HOLLOW_PROFILES_DIR": ""}):
-            prompt = hollow.load_system_prompt(hollow.parse_args([]))
-        self.assertTrue(prompt.startswith(hollow.FALLBACK_PROMPT + "\n\n[hollow] Profile \"default\""))
-        self.assertIn(str(hollow.DEFAULT_PROFILES_DIR / "default"), prompt)
+            prompt = profiles.load_system_prompt(cli.parse_args([]))
+        self.assertTrue(prompt.startswith(profiles.FALLBACK_PROMPT + "\n\n[hollow] Profile \"default\""))
+        self.assertIn(str(profiles.DEFAULT_PROFILES_DIR / "default"), prompt)
         self.assertLess(len(prompt), 1200)
 
     def test_missing_default_profile_is_created(self):
-        prompt = hollow.load_system_prompt(hollow.parse_args([]))
-        self.assertTrue(prompt.startswith(hollow.FALLBACK_PROMPT))
+        prompt = profiles.load_system_prompt(cli.parse_args([]))
+        self.assertTrue(prompt.startswith(profiles.FALLBACK_PROMPT))
         self.assertTrue((self.profiles / "default" / "PROMPT.md").is_file())
         with self.assertRaisesRegex(ValueError, "not found"):
-            hollow.load_system_prompt(hollow.parse_args(["--profile", "nope"]))
+            profiles.load_system_prompt(cli.parse_args(["--profile", "nope"]))
         with self.assertRaisesRegex(ValueError, "Invalid profile"):
-            hollow.load_system_prompt(hollow.parse_args(["--profile", "../x"]))
+            profiles.load_system_prompt(cli.parse_args(["--profile", "../x"]))
 
     def test_profile_tools_load_and_report_errors(self):
-        tools = self.profiles / "default" / "tools"
-        tools.mkdir(parents=True)
-        (tools / "add.py").write_text(
+        tool_dir = self.profiles / "default" / "tools"
+        tool_dir.mkdir(parents=True)
+        (tool_dir / "add.py").write_text(
             'SPEC = {"name": "add", "description": "Add", "parameters": {"type": "object"}}\n'
             'def run(args):\n    return {"sum": args["a"] + args["b"]}\n'
         )
-        (tools / "broken.py").write_text("SPEC = {\n")
-        (tools / "shadow.py").write_text('SPEC = {"name": "bash"}\ndef run(args): return ""\n')
-        (tools / "_helper.py").write_text("raise RuntimeError('ignored')\n")
-        specs, handlers, errors = hollow.load_tools(self.profiles / "default")
+        (tool_dir / "broken.py").write_text("SPEC = {\n")
+        (tool_dir / "shadow.py").write_text('SPEC = {"name": "bash"}\ndef run(args): return ""\n')
+        (tool_dir / "_helper.py").write_text("raise RuntimeError('ignored')\n")
+        specs, handlers, errors = tools.load_tools(self.profiles / "default")
         self.assertEqual([spec["function"]["name"] for spec in specs], ["bash", "add"])
         self.assertEqual(len(errors), 2)
         self.assertIn("broken.py", errors[0])
         self.assertIn("duplicate", errors[1])
         with redirect_stderr(io.StringIO()):
             self.assertEqual(
-                hollow.execute_tool("add", '{"a": 1, "b": 2}', timeout=5, confirm=False, handlers=handlers),
+                tools.execute_tool("add", '{"a": 1, "b": 2}', timeout=5, confirm=False, handlers=handlers),
                 '{"sum": 3}',
             )
-            failed = hollow.execute_tool("add", '{"a": 1}', timeout=5, confirm=False, handlers=handlers)
+            failed = tools.execute_tool("add", '{"a": 1}', timeout=5, confirm=False, handlers=handlers)
         self.assertIn("KeyError", failed)
-        prompt = hollow.load_system_prompt(hollow.parse_args([]))
+        prompt = profiles.load_system_prompt(cli.parse_args([]))
         self.assertIn("Fix these profile errors", prompt)
         self.assertIn("broken.py", prompt)
 
@@ -196,7 +194,7 @@ class TestPromptAndSessions(unittest.TestCase):
                 return {"tool_calls": [{"id": "2", "function": {"name": "echo", "arguments": '{"text": "hi"}'}}]}
             return {"content": "done"}
 
-        with patch.object(hollow, "call_llm", side_effect=fake):
+        with patch.object(llm, "call_llm", side_effect=fake):
             code, _, stderr = self.cli("build a tool")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(seen_tools, [["bash"], ["bash", "echo"], ["bash", "echo"]])
@@ -208,7 +206,7 @@ class TestPromptAndSessions(unittest.TestCase):
         profile = self.profiles / "coder"
         profile.mkdir(parents=True)
         (profile / "config.json").write_text('{"model": "coder-model", "effort": "high"}')
-        with patch.object(hollow, "call_llm", return_value={"content": "ok"}) as call:
+        with patch.object(llm, "call_llm", return_value={"content": "ok"}) as call:
             self.assertEqual(self.cli("--profile", "coder", "hi")[0], 0)
             self.assertEqual(call.call_args.kwargs["model"], "coder-model")
             self.assertEqual(call.call_args.kwargs["effort"], "high")
@@ -216,14 +214,14 @@ class TestPromptAndSessions(unittest.TestCase):
             self.assertEqual(call.call_args.kwargs["model"], "explicit")
         self.assertEqual(storage.load_session(self.directory)["profile"], "coder")
         (profile / "config.json").write_text("{bad")
-        self.assertIn("config.json", hollow.load_system_prompt(hollow.parse_args(["--profile", "coder"])))
+        self.assertIn("config.json", profiles.load_system_prompt(cli.parse_args(["--profile", "coder"])))
 
     def test_repl_profile_list_new_and_switch(self):
         (self.profiles / "default").mkdir(parents=True)
         (self.profiles / "default" / "PROMPT.md").write_text("general")
         commands = ["/profile new research", "/profile", "/profile default", "/profile missing", "/profile research", "hi", "/quit"]
         with (
-            patch.object(hollow, "call_llm", return_value={"content": "ok"}) as call,
+            patch.object(llm, "call_llm", return_value={"content": "ok"}) as call,
             patch("builtins.input", side_effect=commands),
         ):
             code, stdout, stderr = self.cli()
@@ -242,26 +240,26 @@ class TestPromptAndSessions(unittest.TestCase):
         flag_file = self.root / "flag.md"
         flag_file.write_text("flag file\n", encoding="utf-8")
         with patch.dict(os.environ, {"HOLLOW_PROMPT_FILE": str(env_file)}):
-            self.assertTrue(hollow.load_system_prompt(hollow.parse_args([])).startswith("environment file\n\n[hollow]"))
-            args = hollow.parse_args(["--prompt-file", str(flag_file)])
-            self.assertTrue(hollow.load_system_prompt(args).startswith("flag file\n\n[hollow]"))
+            self.assertTrue(profiles.load_system_prompt(cli.parse_args([])).startswith("environment file\n\n[hollow]"))
+            args = cli.parse_args(["--prompt-file", str(flag_file)])
+            self.assertTrue(profiles.load_system_prompt(args).startswith("flag file\n\n[hollow]"))
         missing = ["--prompt-file", str(self.root / "missing.md")]
         with patch.dict(os.environ, {"HOLLOW_SYSTEM_PROMPT": "from environment"}):
-            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing)), "from environment")
-            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing + ["--system", "direct"])), "direct")
-            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing + ["--system", ""])), "")
+            self.assertEqual(profiles.load_system_prompt(cli.parse_args(missing)), "from environment")
+            self.assertEqual(profiles.load_system_prompt(cli.parse_args(missing + ["--system", "direct"])), "direct")
+            self.assertEqual(profiles.load_system_prompt(cli.parse_args(missing + ["--system", ""])), "")
         with patch.dict(os.environ, {"HOLLOW_SYSTEM_PROMPT": ""}):
-            self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing)), "")
+            self.assertEqual(profiles.load_system_prompt(cli.parse_args(missing)), "")
 
     def test_blank_prompt_omits_chat_system_message(self):
-        with patch.object(hollow, "call_llm", return_value={"content": "answer"}) as call:
+        with patch.object(llm, "call_llm", return_value={"content": "answer"}) as call:
             code, _, stderr = self.cli("--system", "", "question")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(call.call_args.args[0][0], {"role": "user", "content": "question"})
 
     def test_save_list_and_resume_by_id_prefix_and_latest(self):
         with (
-            patch.object(hollow, "call_llm", return_value={"content": "answer"}) as call,
+            patch.object(llm, "call_llm", return_value={"content": "answer"}) as call,
             patch.object(storage.secrets, "token_hex", side_effect=["1aaaaaaa", "2bbbbbbb"]),
         ):
             code, stdout, stderr = self.cli("-m", "first-model", "첫 질문\n다음 줄")
@@ -303,7 +301,7 @@ class TestPromptAndSessions(unittest.TestCase):
     def test_session_directory_environment_and_ambiguous_prefix(self):
         with (
             patch.dict(os.environ, {"HOLLOW_SESSIONS_DIR": str(self.directory)}),
-            patch.object(hollow, "call_llm", return_value={"content": "answer"}),
+            patch.object(llm, "call_llm", return_value={"content": "answer"}),
             patch.object(storage.secrets, "token_hex", side_effect=["abcdef01", "abcdef02"]),
         ):
             self.assertEqual(invoke("first")[0], 0)
@@ -314,14 +312,14 @@ class TestPromptAndSessions(unittest.TestCase):
             self.assertIn("not found", invoke("--resume", "../unknown")[2])
 
     def test_resume_replaces_saved_system_prompt_with_current_override(self):
-        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+        with patch.object(llm, "call_llm", return_value={"content": "answer"}):
             self.assertEqual(self.cli("--system", "previous", "question")[0], 0)
             self.assertEqual(self.cli("-c", "--system", "", "follow-up")[0], 0)
         messages = storage.load_session(self.directory)["messages"]
         self.assertEqual([msg["role"] for msg in messages], ["user", "assistant", "user", "assistant"])
 
     def test_repl_sessions_resume_new_clear_and_quit(self):
-        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+        with patch.object(llm, "call_llm", return_value={"content": "answer"}):
             self.assertEqual(self.cli("original thread")[0], 0)
             first = storage.load_session(self.directory)
             commands = ["/resume", "/sessions", "/new", "second thread", f"/resume {first['id']}", "/clear", "/quit"]
@@ -338,14 +336,14 @@ class TestPromptAndSessions(unittest.TestCase):
         self.assertEqual(saved[1]["messages"][1]["content"], "second thread")
 
     def test_failed_turn_after_tool_keeps_saved_session(self):
-        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+        with patch.object(llm, "call_llm", return_value={"content": "answer"}):
             self.assertEqual(self.cli("first turn")[0], 0)
         path = next(self.directory.glob("*.json"))
         original = path.read_bytes()
         tool_call = {"id": "call_1", "function": {"name": "bash", "arguments": '{"command":"echo 42"}'}}
         with (
-            patch.object(hollow, "call_llm", side_effect=[{"tool_calls": [tool_call]}, RuntimeError("failed")]),
-            patch.object(hollow, "execute_tool", return_value="42") as run_tool,
+            patch.object(llm, "call_llm", side_effect=[{"tool_calls": [tool_call]}, RuntimeError("failed")]),
+            patch.object(tools, "execute_tool", return_value="42") as run_tool,
         ):
             code, _, stderr = self.cli("-c", "failed follow-up")
         run_tool.assert_called_once()
@@ -360,20 +358,20 @@ class TestPromptAndSessions(unittest.TestCase):
         self.assertEqual(storage.list_sessions(self.directory), [])
 
     def test_failed_save_keeps_in_memory_and_disk_state(self):
-        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+        with patch.object(llm, "call_llm", return_value={"content": "answer"}):
             self.assertEqual(self.cli("first turn")[0], 0)
             session = storage.load_session(self.directory)
             original = storage.load_session(self.directory)
-            args = hollow.parse_args(["--sessions-dir", str(self.directory)])
+            args = cli.parse_args(["--sessions-dir", str(self.directory)])
             with patch.object(Path, "replace", side_effect=OSError("disk error")):
                 with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, "disk error"):
-                    hollow.run_session_turn(args, session, None, "failed follow-up")
+                    sessions.run_session_turn(args, session, None, "failed follow-up")
         self.assertEqual(session, original)
         self.assertEqual(storage.load_session(self.directory), original)
         self.assertEqual(len(list(self.directory.iterdir())), 2)  # JSON and its lock file.
 
     def test_stale_session_cannot_overwrite_saved_turn(self):
-        with patch.object(hollow, "call_llm", return_value={"content": "answer"}):
+        with patch.object(llm, "call_llm", return_value={"content": "answer"}):
             self.assertEqual(self.cli("first turn")[0], 0)
             stale = storage.load_session(self.directory)
             self.assertEqual(self.cli("-c", "second turn")[0], 0)
@@ -391,12 +389,12 @@ class TestOAuth(unittest.TestCase):
         self.codex_auth = self.home / ".codex" / "auth.json"
         stack.enter_context(patch.dict(os.environ, {}, clear=True))
         stack.enter_context(patch.object(Path, "home", return_value=self.home))
-        stack.enter_context(patch.object(hollow, "load_dotenv"))
+        stack.enter_context(patch.object(cli, "load_dotenv"))
 
     def test_custom_chat_endpoint_uses_existing_chat_request(self):
         reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"hello"}}]}')
         storage.write_json(self.hollow_auth, {"access_token": "oauth-token"})
-        with patch.object(hollow.urllib.request, "urlopen", return_value=reply) as post:
+        with patch.object(llm.urllib.request, "urlopen", return_value=reply) as post:
             code, stdout, stderr = invoke(
                 "--base-url", "http://example.invalid/v1/", "--api-key", "api-token",
                 "--sessions-dir", str(self.home / "sessions"), "--system", "", "hi",
@@ -407,15 +405,15 @@ class TestOAuth(unittest.TestCase):
         self.assertEqual(request.full_url, "http://example.invalid/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), "Bearer api-token")
         self.assertEqual(json.loads(request.data), {
-            "model": hollow.DEFAULT_MODEL, "tools": hollow.TOOLS,
+            "model": llm.DEFAULT_MODEL, "tools": tools.TOOLS,
             "messages": [{"role": "user", "content": "hi"}],
         })
 
     def test_chat_request_omits_codex_reasoning_metadata(self):
         messages = [{"role": "assistant", "content": "answer", "reasoning_items": [{"type": "reasoning"}]}]
         reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"hello"}}]}')
-        with patch.object(hollow.urllib.request, "urlopen", return_value=reply) as post:
-            hollow.call_llm(messages, base_url=hollow.DEFAULT_BASE_URL, api_key="key", model="chat-model")
+        with patch.object(llm.urllib.request, "urlopen", return_value=reply) as post:
+            llm.call_llm(messages, base_url=llm.DEFAULT_BASE_URL, api_key="key", model="chat-model")
         self.assertEqual(json.loads(post.call_args.args[0].data)["messages"], [{"role": "assistant", "content": "answer"}])
 
     def test_pkce_and_authorization_url(self):
@@ -599,29 +597,29 @@ class TestOAuth(unittest.TestCase):
         self.assertEqual(creds.client_id, "oaiapp_1")
 
     def test_auto_and_explicit_auth_selection(self):
-        self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
+        self.assertIsNone(cli.select_credentials(cli.parse_args([])))
         code, _, stderr = invoke("--auth", "oauth", "hello")
         self.assertEqual(code, 1)
         self.assertIn("--login", stderr)
         storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access"})
-        self.assertEqual(hollow.select_credentials(hollow.parse_args([])).path, self.hollow_auth)
-        self.assertIsNone(hollow.select_credentials(hollow.parse_args(["--auth", "api-key"])))
-        self.assertIsNone(hollow.select_credentials(hollow.parse_args(["--base-url", "http://example.invalid"])))
+        self.assertEqual(cli.select_credentials(cli.parse_args([])).path, self.hollow_auth)
+        self.assertIsNone(cli.select_credentials(cli.parse_args(["--auth", "api-key"])))
+        self.assertIsNone(cli.select_credentials(cli.parse_args(["--base-url", "http://example.invalid"])))
         with patch.dict(os.environ, {"OPENAI_API_KEY": "key"}):
-            self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
-            self.assertEqual(hollow.select_credentials(hollow.parse_args(["--auth", "oauth"])).path, self.hollow_auth)
+            self.assertIsNone(cli.select_credentials(cli.parse_args([])))
+            self.assertEqual(cli.select_credentials(cli.parse_args(["--auth", "oauth"])).path, self.hollow_auth)
         with patch.dict(os.environ, {"OPENAI_BASE_URL": "http://example.invalid"}):
-            self.assertIsNone(hollow.select_credentials(hollow.parse_args([])))
+            self.assertIsNone(cli.select_credentials(cli.parse_args([])))
 
     def test_model_priorities(self):
-        self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), oauth.DEFAULT_MODEL)
-        self.assertEqual(hollow.session_model(hollow.parse_args([]), "api-key"), hollow.DEFAULT_MODEL)
+        self.assertEqual(sessions.session_model(cli.parse_args([]), "oauth"), oauth.DEFAULT_MODEL)
+        self.assertEqual(sessions.session_model(cli.parse_args([]), "api-key"), llm.DEFAULT_MODEL)
         with patch.dict(os.environ, {"OPENAI_MODEL": "chat-model", "OPENAI_OAUTH_MODEL": "oauth-model"}):
-            self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "oauth-model")
-            self.assertEqual(hollow.session_model(hollow.parse_args([]), "api-key"), "chat-model")
+            self.assertEqual(sessions.session_model(cli.parse_args([]), "oauth"), "oauth-model")
+            self.assertEqual(sessions.session_model(cli.parse_args([]), "api-key"), "chat-model")
             with patch.dict(os.environ, {"HOLLOW_MODEL": "both-models"}):
-                self.assertEqual(hollow.session_model(hollow.parse_args([]), "oauth"), "both-models")
-                self.assertEqual(hollow.session_model(hollow.parse_args(["-m", "explicit"]), "oauth"), "explicit")
+                self.assertEqual(sessions.session_model(cli.parse_args([]), "oauth"), "both-models")
+                self.assertEqual(sessions.session_model(cli.parse_args(["-m", "explicit"]), "oauth"), "explicit")
 
     def test_refresh_expired_hollow_tokens(self):
         storage.write_json(self.hollow_auth, {
@@ -691,7 +689,7 @@ class TestOAuth(unittest.TestCase):
     def test_responses_payload_uses_instructions_and_flat_tools(self):
         payload = oauth.responses_payload([
             {"role": "system", "content": "Be concise"}, {"role": "user", "content": "hello"},
-        ], "oauth-model", hollow.TOOLS)
+        ], "oauth-model", tools.TOOLS)
         self.assertEqual(payload["model"], "oauth-model")
         self.assertEqual(payload["instructions"], "Be concise")
         self.assertFalse(payload["store"])
@@ -699,7 +697,7 @@ class TestOAuth(unittest.TestCase):
         self.assertEqual(payload["input"], [
             {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
         ])
-        self.assertEqual(payload["tools"], [{"type": "function", "strict": False, **hollow.TOOLS[0]["function"]}])
+        self.assertEqual(payload["tools"], [{"type": "function", "strict": False, **tools.TOOLS[0]["function"]}])
         self.assertNotIn("instructions", oauth.responses_payload([], "oauth-model", []))
 
     def test_oauth_turn_uses_sse_and_round_trips_function_call(self):
@@ -722,7 +720,7 @@ class TestOAuth(unittest.TestCase):
         )
         with (
             patch.object(oauth.urllib.request, "urlopen", side_effect=[first, second]) as post,
-            patch.object(hollow, "execute_tool", return_value="42\n[exit_code=0]") as run_tool,
+            patch.object(tools, "execute_tool", return_value="42\n[exit_code=0]") as run_tool,
         ):
             code, stdout, stderr = invoke("--sessions-dir", str(directory), "--system", "", "find answer")
         self.assertEqual(code, 0, stderr)
@@ -780,10 +778,10 @@ class TestOAuth(unittest.TestCase):
 
     def test_effort_in_chat_and_responses_payloads(self):
         reply = io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"ok"}}]}')
-        with patch.object(hollow.urllib.request, "urlopen", return_value=reply) as post:
-            hollow.call_llm(
+        with patch.object(llm.urllib.request, "urlopen", return_value=reply) as post:
+            llm.call_llm(
                 [{"role": "user", "content": "hi"}],
-                base_url=hollow.DEFAULT_BASE_URL,
+                base_url=llm.DEFAULT_BASE_URL,
                 api_key="key",
                 model="chat-model",
                 effort="high",
@@ -814,12 +812,12 @@ class TestOAuth(unittest.TestCase):
             "/quit",
         ]
         with (
-            patch.object(hollow, "call_llm", side_effect=fake_call_llm),
+            patch.object(llm, "call_llm", side_effect=fake_call_llm),
             patch("builtins.input", side_effect=inputs),
         ):
             code, stdout, stderr = invoke("--sessions-dir", str(directory), "--auth", "api-key")
         self.assertEqual(code, 0, stderr)
-        self.assertIn(f"model: {hollow.DEFAULT_MODEL}", stdout)
+        self.assertIn(f"model: {llm.DEFAULT_MODEL}", stdout)
         self.assertIn("effort: default", stdout)
         self.assertIn("[model: custom-m1]", stderr)
         self.assertIn("[effort: high]", stderr)
@@ -832,12 +830,12 @@ class TestOAuth(unittest.TestCase):
 
         # Save with --effort high and confirm resume preserves it automatically.
         seen.clear()
-        with patch.object(hollow, "call_llm", side_effect=fake_call_llm):
+        with patch.object(llm, "call_llm", side_effect=fake_call_llm):
             code, _, stderr = invoke("--sessions-dir", str(directory), "--auth", "api-key", "--effort", "medium", "third")
             self.assertEqual(code, 0, stderr)
             code, _, stderr = invoke("--sessions-dir", str(directory), "--auth", "api-key", "-c", "fourth")
             self.assertEqual(code, 0, stderr)
-        self.assertEqual(seen, [(hollow.DEFAULT_MODEL, "medium"), (hollow.DEFAULT_MODEL, "medium")])
+        self.assertEqual(seen, [(llm.DEFAULT_MODEL, "medium"), (llm.DEFAULT_MODEL, "medium")])
 
     def test_repl_model_lists_oauth_models(self):
         storage.write_json(self.hollow_auth, {"client_id": "oaiapp_1", "access_token": "access", "expires_at": 9999999999})
@@ -851,11 +849,11 @@ class TestOAuth(unittest.TestCase):
         self.assertIn("  gpt-5.4\tGPT-5.4", stdout)
 
     def test_repl_recovers_from_invalid_utf8_input_and_validates_effort(self):
-        self.assertEqual(hollow.normalize_effort("max"), "max")
+        self.assertEqual(sessions.normalize_effort("max"), "max")
         with self.assertRaises(ValueError):
-            hollow.normalize_effort("minimal")
+            sessions.normalize_effort("minimal")
         with self.assertRaises(ValueError):
-            hollow.normalize_effort("ultra")
+            sessions.normalize_effort("ultra")
         bad_input = UnicodeDecodeError("utf-8", b"\xeb\x80", 1, 2, "invalid continuation byte")
         with patch("builtins.input", side_effect=[bad_input, "/effort max", "/quit"]):
             code, _, stderr = invoke("--sessions-dir", str(self.home / "sessions"), "--auth", "api-key")

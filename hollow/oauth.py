@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from storage import file_lock, read_json, utc_now, write_json
+from .storage import file_lock, read_json, utc_now, write_json
 
 ISSUER = "https://auth.openai.com"
 AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize"
