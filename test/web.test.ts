@@ -68,6 +68,8 @@ test("the API needs the token and a local Host header", async (t) => {
   const { status, body } = await request("GET", "/api/state");
   assert.equal(status, 200);
   assert.deepEqual([body.model, body.profile, body.messages, body.ui], ["fake", "default", [], "builtin"]);
+  assert.deepEqual(body.participants.map((p: { name: string }) => p.name), ["hollow", "claude", "agy"]);
+  assert.equal(body.default_agent, "hollow");
 });
 
 test("a turn streams events and saves the session", async (t) => {

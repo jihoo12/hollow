@@ -175,6 +175,29 @@ body.busy .uacts { display: none; }
 #diffview .del { background: color-mix(in srgb, var(--bad) 14%, transparent); }
 #diffview .hunk { color: var(--accent-text); }
 #diffview .none { color: var(--muted); padding: 24px; text-align: center; }
+/* group chat: who is speaking */
+.who { display: flex; align-items: center; gap: 8px; margin: 22px 0 4px; font-size: 13px; font-weight: 650; }
+.urow + .who, .who:first-child { margin-top: 6px; }
+.avatar { --c: var(--accent); width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  font: 700 11px var(--sans); color: #fff; background: var(--c); text-transform: uppercase; }
+.avatar[data-agent=hollow] { background: conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent)); }
+.avatar[data-agent=claude] { --c: #c96a2e; }
+.avatar[data-agent=agy] { --c: #2b8fd6; }
+.who .name { color: var(--text); }
+.agents { padding: 0 8px 10px; display: grid; gap: 1px; }
+.agent { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; padding: 5px 12px; border-radius: 8px;
+  text-align: left; font-size: 13.5px; transition: background .12s; }
+.agent:hover:not(:disabled) { background: var(--hover); }
+.agent .state { margin-left: auto; font-size: 11.5px; color: var(--faint); }
+.agent.default .state { color: var(--accent-text); font-weight: 600; }
+.agent.off { opacity: .55; }
+.to { max-width: 800px; margin: 0 auto 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.to .target { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
+.to .target .avatar { width: 18px; height: 18px; font-size: 9.5px; }
+.to .grow { flex: 1; }
+.to button { border: 1px solid var(--border); background: var(--raised); border-radius: 99px; padding: 0 9px; font-size: 12px; color: var(--muted);
+  transition: color .15s, border-color .15s; }
+.to button:hover:not(:disabled) { color: var(--accent-text); border-color: var(--accent); }
 .md { margin: 10px 0; word-wrap: break-word; }
 .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 .75em; }
@@ -290,6 +313,8 @@ footer { padding: 0 20px 16px; }
 <aside id="sidebar">
   <div class="brand"><span class="logo"></span>hollow<span class="grow"></span><span class="safe" title="The built-in page, shown whatever the profile's ui/ folder holds">safe mode</span><span class="dot" id="conn" title="disconnected"></span></div>
   <button id="new-session"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New session</button>
+  <div class="label">In this chat</div>
+  <div class="agents" id="agents"></div>
   <div class="label">Sessions</div>
   <nav id="sessions"></nav>
   <div class="settings">
@@ -312,11 +337,12 @@ footer { padding: 0 20px 16px; }
   </header>
   <div id="scroll"><div id="transcript"></div></div>
   <footer>
+    <div class="to" id="to"></div>
     <div class="composer">
       <textarea id="input" rows="1" placeholder="Message hollow…" autofocus></textarea>
       <button id="send" aria-label="Send" title="Send"></button>
     </div>
-    <div class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · /new /clear /model /effort /profile /resume /diff /undo</div>
+    <div class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · /new /clear /model /effort /profile /resume /diff /undo /agents · @claude @agy @all</div>
   </footer>
 </main>
 <div id="toast"></div>
@@ -543,6 +569,18 @@ function addMarkdown(text, parent = transcript) {
   return node;
 }
 function addNotice(text, error = false, parent = transcript) { parent.append(el("div", error ? "notice error" : "notice", text)); }
+function avatar(name) {
+  const node = el("span", "avatar", name.slice(0, 1));
+  node.dataset.agent = name;
+  return node;
+}
+/** The name above an agent's reply in the group chat. */
+function addSpeaker(name, parent = transcript) {
+  const who = el("div", "who");
+  who.append(avatar(name), el("span", "name", name));
+  parent.append(who);
+  return who;
+}
 
 function toolDetail(call) {
   const fn = call.function || {};
@@ -603,12 +641,22 @@ function render() {
     return;
   }
   const tools = {};
+  let speaking = null;  // who the last reply was from; a new name gets a header
   for (const message of messages) {
     const content = typeof message.content === "string" ? message.content : message.content ? JSON.stringify(message.content) : "";
-    if (message.role === "user") addUser(content, transcript, message.index ?? null);
-    else if (message.role === "assistant") {
-      if (content.startsWith("[hollow:")) addNotice(content.replace(/^\[hollow:\s*|\]$/g, ""));
-      else if (content) addMarkdown(content);
+    if (message.role === "user") {
+      addUser(content, transcript, message.index ?? null);
+      speaking = null;
+    } else if (message.role === "assistant") {
+      const name = message.speaker || "hollow";
+      if (name !== speaking) addSpeaker(name);
+      speaking = name;
+      for (const item of message.activity || []) setToolResult(addTool(item.name, item.detail), item.result);
+      const stopped = /\n?\[hollow: [^\]]*stopped early[^\]]*\]$/.exec(content);
+      const body = stopped ? content.slice(0, stopped.index) : content;
+      if (body.startsWith("[hollow:")) addNotice(body.replace(/^\[hollow:\s*|\]$/g, ""));
+      else if (body) addMarkdown(body);
+      if (stopped) addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""));
       for (const call of message.tool_calls || []) {
         tools[call.id] = addTool(call.function?.name || "?", toolDetail(call));
       }
@@ -664,6 +712,11 @@ function onEvent(event) {
         thinking(true);
       });
       scroller.scrollTop = scroller.scrollHeight;
+      break;
+    case "speaker":
+      if (!live) break;
+      if (live.textEl) { flushText(); live.textEl.classList.remove("cursor"); live.textEl = null; }
+      liveAppend(() => addSpeaker(event.name, live.box));
       break;
     case "text":
       if (!live) break;
@@ -804,6 +857,7 @@ function renderChrome() {
     list.append(item);
   }
   $("#title").textContent = current;
+  renderAgents();
   const chips = $("#chips");
   chips.replaceChildren(el("span", "chip", state.auth_mode === "oauth" ? "ChatGPT" : "API key"));
 
@@ -824,6 +878,48 @@ function renderChrome() {
   meter.querySelector("span").textContent = state.context_warn > 0
     ? `${compact(state.context_tokens)} / ${compact(state.context_warn)} tokens`
     : `${compact(state.context_tokens)} tokens`;
+}
+
+/** The participants in the sidebar, and who answers above the message box. */
+function renderAgents() {
+  const agents = state.participants || [{ name: "hollow", available: true }];
+  const target = state.default_agent || "hollow";
+  const list = $("#agents");
+  list.replaceChildren();
+  for (const agent of agents) {
+    const item = el("button", "agent" + (agent.available ? "" : " off") + (agent.name === target ? " default" : ""));
+    item.append(avatar(agent.name), el("span", null, agent.name),
+      el("span", "state", !agent.available ? "not installed" : agent.name === target ? "answers" : agent.model || ""));
+    item.title = agent.available ? `Mention @${agent.name}` : `'${agent.command}' was not found on PATH`;
+    item.disabled = !agent.available;
+    item.onclick = () => mention(agent.name);
+    list.append(item);
+  }
+  const to = $("#to");
+  const others = agents.filter((agent) => agent.available);
+  to.replaceChildren();
+  if (others.length > 1) {
+    const who = el("span", "target");
+    who.append(avatar(target), document.createTextNode(target));
+    to.append(el("span", null, "Answering:"), who, el("span", "grow"));
+    for (const agent of others) {
+      const chip = el("button", null, `@${agent.name}`);
+      chip.onclick = () => mention(agent.name);
+      to.append(chip);
+    }
+    const all = el("button", null, "@all");
+    all.onclick = () => mention("all");
+    to.append(all);
+  }
+  input.placeholder = others.length > 1 ? `Message ${target}… (@name brings in another agent)` : "Message hollow…";
+}
+function mention(name) {
+  const tag = `@${name} `;
+  if (!input.value.includes(tag)) input.value = tag + input.value.replace(/^\s+/, "");
+  autosize();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  $("#sidebar").classList.remove("open");
 }
 
 function setBusy(on) {
@@ -935,6 +1031,7 @@ const SLASH = {
   "/clear": () => command("clear"),
   "/resume": (v) => command("resume", v),
   "/diff": () => showDiff(),
+  "/agents": () => toast((state.participants || []).map((a) => `@${a.name}${a.available ? "" : " (not installed)"}`).join("  ") + ` · answering: ${state.default_agent}`),
   "/undo": () => undoProfile(),
   "/model": (v) => v ? command("model", v) : toast(`model: ${state.model}`),
   "/effort": (v) => v ? command("effort", v) : toast(`effort: ${state.effort}`),
