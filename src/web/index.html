@@ -32,6 +32,9 @@ aside { width: 272px; flex: none; display: flex; flex-direction: column; backgro
 .brand { padding: 18px 18px 10px; font-weight: 650; letter-spacing: .02em; display: flex; align-items: center; gap: 8px; }
 .brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); transition: background .2s; }
 .brand .dot.live { background: var(--ok); }
+.brand .safe { display: none; margin-left: auto; font-size: 11px; font-weight: 500; color: var(--warn);
+  border: 1px solid var(--warn); border-radius: 999px; padding: 0 8px; }
+body.safe-mode .brand .safe { display: inline; }
 #new-session { margin: 4px 12px 12px; padding: 8px 12px; border: 1px solid var(--border); background: var(--raised);
   border-radius: 8px; text-align: left; }
 #new-session:hover { border-color: var(--accent); }
@@ -142,7 +145,7 @@ footer { padding: 0 20px 18px; }
 </head>
 <body>
 <aside id="sidebar">
-  <div class="brand"><span class="dot" id="conn" title="disconnected"></span>hollow</div>
+  <div class="brand"><span class="dot" id="conn" title="disconnected"></span>hollow<span class="safe" title="The built-in page, shown whatever the profile's ui/ folder holds">safe mode</span></div>
   <button id="new-session">＋ New session</button>
   <div class="label">Sessions</div>
   <nav id="sessions"></nav>
@@ -172,7 +175,7 @@ footer { padding: 0 20px 18px; }
   </footer>
 </main>
 <div id="toast"></div>
-<div id="fatal"><div><h2>Not connected</h2><p>Open the URL that <code>python3 -m hollow --web</code> printed in the terminal.</p></div></div>
+<div id="fatal"><div><h2>Not connected</h2><p>Open the URL that <code>hollow --web</code> printed in the terminal.</p></div></div>
 
 <script>
 "use strict";
@@ -191,6 +194,7 @@ if (fromHash) {
   history.replaceState(null, "", location.pathname);
 }
 const token = sessionStorage.getItem("hollow-token") || "";
+if (location.pathname.startsWith("/_safe/")) document.body.classList.add("safe-mode");
 
 let state = null;
 let live = null;   // the turn being streamed: {box, textEl, buf, tool, thinking}

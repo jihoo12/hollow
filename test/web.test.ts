@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+
+import * as cli from "../src/cli.ts";
+import * as sessions from "../src/sessions.ts";
+import * as web from "../src/web.ts";
+import { capture, fakeChat, invoke, tempDir, toolCall, useEnv } from "./helpers.ts";
+
+async function setup(t: TestContext) {
+  const root = tempDir(t);
+  useEnv(t, root, { OPENAI_API_KEY: "test" });
+  const args = cli.parseArgs([
+    "--sessions-dir", path.join(root, "sessions"), "--profiles-dir", path.join(root, "profiles"),
+    "--base-url", "http://example.invalid/v1", "-m", "fake",
+  ]);
+  const app = new web.WebApp(args, null, await sessions.activateSession(args, "api-key", null));
+  await app.serve(0);
+  t.after(() => app.close());
+  const profile = path.join(root, "profiles", "default");
+  return { root, app, profile, request: requester(app) };
+}
+
+interface Reply {
+  status: number;
+  body: any; // parsed JSON for /api/, text otherwise
+  headers: http.IncomingHttpHeaders;
+}
+
+function requester(app: web.WebApp) {
+  return (method: string, urlPath: string, body?: unknown, options: { token?: boolean; host?: string } = {}) =>
+    new Promise<Reply>((resolve, reject) => {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (options.token !== false) headers["X-Hollow-Token"] = app.token;
+      if (options.host) headers.Host = options.host;
+      const request = http.request({ host: "127.0.0.1", port: app.port, method, path: urlPath, headers }, (response) => {
+        let raw = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => (raw += chunk));
+        response.on("end", () => {
+          const isJson = String(response.headers["content-type"]).startsWith("application/json");
+          resolve({ status: response.statusCode!, body: isJson && raw ? JSON.parse(raw) : raw, headers: response.headers });
+        });
+      });
+      request.on("error", reject);
+      request.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+}
+
+/** Collect the hub's events from now on. */
+function record(app: web.WebApp, t: TestContext): Record<string, any>[] {
+  const events: Record<string, any>[] = [];
+  const unsubscribe = app.hub.subscribe((line) => events.push(JSON.parse(line)));
+  t.after(unsubscribe);
+  return events;
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("the API needs the token and a local Host header", async (t) => {
+  const { request } = await setup(t);
+  assert.equal((await request("GET", "/")).status, 200);
+  assert.equal((await request("GET", "/api/state", undefined, { token: false })).status, 401);
+  assert.equal((await request("POST", "/api/send", { text: "hi" }, { token: false })).status, 401);
+  assert.equal((await request("GET", "/api/state", undefined, { host: "evil.example" })).status, 403);
+  const { status, body } = await request("GET", "/api/state");
+  assert.equal(status, 200);
+  assert.deepEqual([body.model, body.profile, body.messages, body.ui], ["fake", "default", [], "builtin"]);
+});
+
+test("a turn streams events and saves the session", async (t) => {
+  const { app, request } = await setup(t);
+  fakeChat(t, (messages, options) => {
+    if (messages.at(-1)!.role === "user") return { content: null, tool_calls: [toolCall("c1")] };
+    options.onText!("done");
+    return { content: "done" };
+  });
+  const events = record(app, t);
+  assert.equal((await request("POST", "/api/send", { text: "go" })).status, 202);
+  const busy = await request("POST", "/api/command", { action: "new_session" });
+  assert.equal(busy.status, 409);
+  assert.match(busy.body.error, /busy/);
+  assert.equal((await request("POST", "/api/send", { text: "again" })).status, 409);
+  await app.running;
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "text", "text_end", "idle"]);
+  assert.match(events[2].result, /hi/);
+  const state = (await request("GET", "/api/state")).body;
+  assert.equal(state.busy, false);
+  assert.equal(state.session.saved, true);
+  assert.deepEqual(state.messages.map((m: { role: string }) => m.role), ["user", "assistant", "tool", "assistant"]);
+  assert.equal(state.sessions[0].preview, "go");
+});
+
+test("the events stream replays the running turn and sends live events", async (t) => {
+  const { app } = await setup(t);
+  app.hub.startTurn("hello");
+  const response = await fetch(`http://127.0.0.1:${app.port}/api/events`, { headers: { "X-Hollow-Token": app.token } });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  app.hub.emit("text", { text: "hi" });
+  let text = "";
+  while (!text.includes('"text":"hi"')) text += (await reader.read()).value;
+  await reader.cancel();
+  assert.match(text, /^: hello\n\ndata: \{"type":"turn_start","text":"hello"\}\n\ndata: \{"type":"text","text":"hi"\}\n\n/);
+});
+
+test("a failed turn reports the error and frees the session", async (t) => {
+  const { app, request } = await setup(t);
+  fakeChat(t, new Error("model down"));
+  const events = record(app, t);
+  await request("POST", "/api/send", { text: "go" });
+  await app.running;
+  assert.deepEqual(events.slice(-2), [{ type: "error", text: "model down" }, { type: "idle" }]);
+  assert.equal((await request("POST", "/api/command", { action: "new_session" })).status, 200);
+});
+
+test("Stop interrupts a running command and the progress is saved", async (t) => {
+  const { app, request } = await setup(t);
+  fakeChat(t, { content: null, tool_calls: [toolCall("c1", "sleep 30")] });
+  const events = record(app, t);
+  await request("POST", "/api/send", { text: "go" });
+  while (!events.some((event) => event.type === "tool_call")) await wait(10);
+  assert.deepEqual((await request("POST", "/api/stop", {})).body, { stopping: true });
+  await app.running;
+  assert.deepEqual((await request("POST", "/api/stop", {})).body, { stopping: false });
+  assert.ok(events.some((event) => event.type === "notice" && /progress saved/.test(event.text)));
+  assert.ok(!events.some((event) => event.type === "error"));
+  const state = (await request("GET", "/api/state")).body;
+  assert.equal(state.session.saved, true);
+  assert.match(state.messages.at(-1).content, /interrupted by the user/);
+});
+
+test("commands change settings", async (t) => {
+  const { request } = await setup(t);
+  assert.equal((await request("POST", "/api/command", { action: "effort", value: "high" })).body.effort, "high");
+  const state = (await request("POST", "/api/command", { action: "new_profile", value: "research" })).body;
+  assert.deepEqual([state.profile, state.profiles], ["research", ["default", "research"]]);
+  assert.equal((await request("POST", "/api/command", { action: "confirm", value: "1" })).body.confirm, true);
+  const bad = await request("POST", "/api/command", { action: "effort", value: "loud" });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /Invalid effort/);
+  assert.equal((await request("POST", "/api/command", { action: "nope" })).status, 400);
+});
+
+test("confirm waits for the matching answer", async (t) => {
+  const { app, request } = await setup(t);
+  const events = record(app, t);
+  const answer = app.hub.askConfirm();
+  const ask = events.find((event) => event.type === "confirm")!.id;
+  assert.equal((await request("POST", "/api/confirm", { id: "wrong", allow: true })).status, 409);
+  assert.equal((await request("POST", "/api/confirm", { id: ask, allow: true })).status, 200);
+  assert.equal(await answer, true);
+  assert.equal((await request("POST", "/api/confirm", { id: ask, allow: false })).status, 409);
+  assert.equal(events.at(-1)!.type, "confirmed");
+});
+
+test("--web takes no prompt", async (t) => {
+  useEnv(t, tempDir(t), { OPENAI_API_KEY: "test" });
+  const { code, err } = await invoke("--web", "hello");
+  assert.equal(code, 1);
+  assert.match(err, /--web takes no prompt/);
+});
+
+// ---- the UI the agent can rewrite -----------------------------------------------------------------
+
+test("the profile's ui/ replaces the built-in page; /_safe/ keeps it", async (t) => {
+  const { profile, request } = await setup(t);
+  const builtin = await request("GET", "/");
+  assert.match(builtin.body, /<title>hollow<\/title>/);
+  assert.match(builtin.body, /\/_hollow\/live\.js/);
+  assert.match(String(builtin.headers["content-security-policy"]), /default-src 'self'/);
+
+  fs.mkdirSync(path.join(profile, "ui", "lib"), { recursive: true });
+  fs.writeFileSync(path.join(profile, "ui", "index.html"), "<!doctype html><html><body><h1>mine</h1></body></html>");
+  fs.writeFileSync(path.join(profile, "ui", "lib", "app.js"), "console.log(1)");
+  const mine = await request("GET", "/");
+  assert.equal(mine.body, '<!doctype html><html><body><h1>mine</h1><script src="/_hollow/live.js"></script></body></html>');
+  const script = await request("GET", "/lib/app.js");
+  assert.equal(script.body, "console.log(1)");
+  assert.match(String(script.headers["content-type"]), /text\/javascript/);
+  assert.equal((await request("GET", "/api/state")).body.ui, "profile");
+
+  const safe = await request("GET", "/_safe/");
+  assert.match(safe.body, /<title>hollow<\/title>/);
+  assert.doesNotMatch(safe.body, /live\.js/);
+  assert.equal((await request("GET", "/_safe")).status, 308);
+  assert.match((await request("GET", "/_hollow/live.js")).body, /ui_changed/);
+});
+
+test("static files can't escape the UI folder", async (t) => {
+  const { root, profile, request } = await setup(t);
+  fs.mkdirSync(path.join(profile, "ui"), { recursive: true });
+  fs.writeFileSync(path.join(profile, "ui", "index.html"), "ui");
+  fs.writeFileSync(path.join(root, "secret.txt"), "secret");
+  for (const probe of ["/../../secret.txt", "/%2e%2e/%2e%2e/secret.txt", "/..%2f..%2fsecret.txt", "/missing.js"]) {
+    const reply = await request("GET", probe);
+    assert.equal(reply.status, 404, probe);
+    assert.doesNotMatch(String(reply.body), /secret/);
+  }
+  assert.equal((await request("POST", "/index.html", {})).status, 405);
+  assert.equal(web.resolveStatic(path.join(profile, "ui"), "/../../secret.txt"), null);
+});
+
+test("editing ui/ tells open pages to reload, without replaying it to later pages", async (t) => {
+  const { app, profile } = await setup(t);
+  const events = record(app, t);
+  app.checkUi();
+  assert.equal(events.length, 0);
+  fs.mkdirSync(path.join(profile, "ui"), { recursive: true });
+  fs.writeFileSync(path.join(profile, "ui", "index.html"), "v1");
+  app.checkUi();
+  assert.deepEqual(events, [{ type: "ui_changed" }]);
+  app.checkUi();
+  assert.equal(events.length, 1); // nothing changed since
+  fs.writeFileSync(path.join(profile, "ui", "style.css"), "body{}");
+  app.checkUi();
+  assert.equal(events.length, 2);
+  const late: string[] = [];
+  app.hub.subscribe((line) => late.push(line))();
+  assert.deepEqual(late, []);
+});
+
+test("the poller notices edits on its own", async (t) => {
+  const { app, profile } = await setup(t);
+  const events = record(app, t);
+  fs.mkdirSync(path.join(profile, "ui"), { recursive: true });
+  fs.writeFileSync(path.join(profile, "ui", "index.html"), "v1");
+  const deadline = Date.now() + 5000;
+  while (!events.length && Date.now() < deadline) await wait(50);
+  assert.deepEqual(events, [{ type: "ui_changed" }]);
+});
+
+test("switching profiles switches the page", async (t) => {
+  const { app, root, request } = await setup(t);
+  const other = path.join(root, "profiles", "fancy", "ui");
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, "index.html"), "fancy");
+  const events = record(app, t);
+  await capture(() => request("POST", "/api/command", { action: "profile", value: "fancy" }));
+  assert.match((await request("GET", "/")).body, /^fancy/);
+  assert.deepEqual(events, [{ type: "ui_changed" }]);
+});
