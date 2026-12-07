@@ -112,6 +112,60 @@ function taskReport(messages: Message[], from: number): string {
   return said.length ? String(said[said.length - 1].content) : "";
 }
 
+/** True if the request failed because the conversation no longer fits the model's context window. */
+export function isContextOverflow(error: unknown): boolean {
+  return /context_length_exceeded|maximum context length|context window|context length|too many tokens|prompt is too long|input is too long|exceeds the (model's )?context/i.test(
+    errorText(error),
+  );
+}
+
+export const MAX_RECOVERIES = 2; // per turn
+const RECOVERY_STEPS = 8;
+
+export function recoveryPrompt(messages: Message[]): string {
+  return (
+    `[hollow] Your conversation no longer fits the model's context window, so the last request failed. You see ` +
+    "only this index of it. Use the context tool now to make it much smaller (aim for under half): cut large tool " +
+    "outputs down to their point (set) and fold finished stretches into short notes (replace). Keep the user's " +
+    "requests, decisions, facts you still need and open threads; the newest messages matter most. Every message " +
+    "except 0 can be edited now. When you are done, reply with one line saying what you cut, and the turn will go on.\n\n" +
+    context.describe(messages)
+  );
+}
+
+type Send = (history: Message[], specs: ToolSpec[], onText: (text: string) => void) => Promise<Message>;
+
+/**
+ * The context overflowed: show the model only an index of its conversation and let it prune with the context
+ * tool (every message but the system prompt is editable now), then go on. Throws if nothing got smaller.
+ */
+async function recoverContext(messages: Message[], send: Send, options: TurnOptions): Promise<void> {
+  const out = ui.current();
+  const before = context.estimateTokens(messages);
+  out.notice(`the conversation (~${before.toLocaleString("en-US")} tokens) no longer fits the model; asking it to prune`);
+  const handlers: Handlers = { context: context.makeHandler(messages, true) };
+  const view: Message[] = [{ role: "user", content: recoveryPrompt(messages) }];
+  if (messages[0]?.role === "system") view.unshift(messages[0]);
+  for (let step = 0; step < RECOVERY_STEPS; step++) {
+    const reply = await send(view, [context.SPEC], () => {});
+    const assistant: Message = { role: "assistant", content: reply.content ?? null };
+    if (reply.tool_calls?.length) assistant.tool_calls = reply.tool_calls;
+    if (reply.reasoning_items?.length) assistant.reasoning_items = reply.reasoning_items;
+    view.push(assistant);
+    if (!reply.tool_calls?.length) break;
+    for (const call of reply.tool_calls) {
+      const name = call.function?.name ?? "";
+      const output = name === "context"
+        ? await tools.executeTool(name, call.function?.arguments ?? "", { timeout: 5, confirm: false, handlers, signal: options.signal })
+        : "[error] only the context tool is available while the context is pruned";
+      view.push({ role: "tool", tool_call_id: call.id, content: output });
+    }
+  }
+  const after = context.estimateTokens(messages);
+  if (after >= before) throw new Error("the conversation is too long for the model and nothing was pruned");
+  out.notice(`context pruned: ~${before.toLocaleString("en-US")} -> ~${after.toLocaleString("en-US")} tokens`);
+}
+
 export interface TurnOptions {
   baseUrl: string;
   apiKey: string;
@@ -164,7 +218,7 @@ export async function runTurn(messages: Message[], userInput: string, options: T
   const depth = options.depth ?? 0;
   const stats = options.stats;
   const contextWarn = options.contextWarn ?? DEFAULT_CONTEXT_WARN;
-  const request = (history: Message[], specs: ToolSpec[], onText: (text: string) => void) =>
+  const request: Send = (history, specs, onText) =>
     credentials
       ? providers.responses(history, { credentials, model: options.model, tools: specs, effort, onText, signal })
       : providers.chat(history, {
@@ -174,6 +228,7 @@ export async function runTurn(messages: Message[], userInput: string, options: T
   let stepTools: ToolSpec[] = tools.TOOLS;
   let handlers: Handlers = {};
   let progressed = false;
+  let recoveries = 0;
   const out = ui.current();
 
   try {
@@ -201,6 +256,13 @@ export async function runTurn(messages: Message[], userInput: string, options: T
           streamed = true;
           out.text(text);
         });
+      } catch (error) {
+        if (streamed || !isContextOverflow(error) || recoveries >= MAX_RECOVERIES) throw error;
+        recoveries++;
+        await recoverContext(messages, request, options);
+        progressed = true; // the history changed: keep it even if the turn stops later
+        step--; // the pruning doesn't count as a step: ask again
+        continue;
       } finally {
         if (streamed) out.textEnd();
       }
