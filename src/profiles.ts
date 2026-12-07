@@ -37,6 +37,7 @@ against ctx.cwd, and call ctx.log to show progress to the user.
 (${WEB_DIR}/). To change the UI, start from a copy (cp -r ${WEB_DIR} ${dir}/ui) and edit it: open pages reload \
 when you save. The page's API is in ${WEB_DIR}/API.md. /_safe/ always serves the built-in page, so a broken UI \
 never locks the user out.
+The profile is saved before every turn: the user sees what you changed with /diff and can revert it with /undo.
 Your context is yours to manage: nothing trims the conversation for you. With the context tool, list it and \
 cut large tool outputs or finished sub-tasks down to what still matters (set), or fold old stretches into a short \
 note (replace). Prune before the context grows large; keep facts, decisions and open threads you still need. \

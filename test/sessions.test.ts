@@ -4,6 +4,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { Interrupted } from "../src/abort.ts";
+import * as checkpoints from "../src/checkpoints.ts";
 import * as cli from "../src/cli.ts";
 import * as profiles from "../src/profiles.ts";
 import * as repl from "../src/repl.ts";
@@ -189,6 +190,46 @@ test("REPL: list, create and switch profiles", async (t) => {
   assert.equal(fs.readFileSync(path.join(profilesDir, "research", "PROMPT.md"), "utf8"), "general");
   assert.match(calls.at(-1)!.messages[0].content!, /Profile "research"/);
   assert.equal(storage.loadSession(directory).profile, "research");
+});
+
+test("profile checkpoints: a turn's changes are reported, shown with /diff and reverted with /undo", async (t) => {
+  const { profilesDir, run } = setup(t);
+  const dir = path.join(profilesDir, "default");
+  fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "PROMPT.md"), "be brief\nline two\n");
+  fs.writeFileSync(path.join(dir, "tools", "old.ts"), "// old\n");
+  const edit =
+    `printf 'be thorough\\nline two\\n' > ${dir}/PROMPT.md && rm ${dir}/tools/old.ts && ` +
+    `mkdir -p ${dir}/tools/sub && echo new > ${dir}/tools/sub/new.txt`;
+  let step = 0;
+  fakeChat(t, () => (++step === 1 ? { tool_calls: [toolCall("1", edit)] } : { content: "changed myself" }));
+  scriptLines(t, ["improve yourself", "/diff", "/undo", "/undo", "/diff", "/quit"]);
+  const { code, out, err } = await run();
+  assert.equal(code, 0, err);
+  assert.match(err, /profile changed: M PROMPT\.md, D tools\/old\.ts, A tools\/sub\/new\.txt \(\/diff to review, \/undo to revert\)/);
+  assert.match(out, /--- a\/PROMPT\.md\n\+\+\+ b\/PROMPT\.md\n@@ -1,2 \+1,2 @@\n-be brief\n\+be thorough\n line two\n/);
+  assert.match(out, /--- a\/tools\/old\.ts\n\+\+\+ \/dev\/null/);
+  assert.match(err, /Reverted M PROMPT\.md, D tools\/old\.ts, A tools\/sub\/new\.txt/);
+  assert.match(err, /Nothing to undo/);
+  assert.match(out, /No profile changes to show/);
+  assert.equal(fs.readFileSync(path.join(dir, "PROMPT.md"), "utf8"), "be brief\nline two\n");
+  assert.equal(fs.readFileSync(path.join(dir, "tools", "old.ts"), "utf8"), "// old\n");
+  assert.equal(fs.existsSync(path.join(dir, "tools", "sub")), false);
+  assert.deepEqual(profiles.listProfiles(profilesDir), ["default"]); // .snapshots is not a profile
+});
+
+test("checkpoints keep one snapshot per distinct state", (t) => {
+  const root = tempDir(t);
+  const dir = path.join(root, "p");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "a"), "1");
+  const first = checkpoints.checkpoint(root, "p", dir, "one");
+  assert.equal(checkpoints.checkpoint(root, "p", dir, "again").id, first.id);
+  fs.writeFileSync(path.join(dir, "a"), "2");
+  assert.deepEqual(checkpoints.changesSince(first, dir), [{ path: "a", status: "modified" }]);
+  assert.notEqual(checkpoints.checkpoint(root, "p", dir, "two").id, first.id);
+  assert.equal(checkpoints.undo(root, "p", dir)!.snapshot.id, first.id);
+  assert.equal(fs.readFileSync(path.join(dir, "a"), "utf8"), "1");
 });
 
 test("prompt file and direct override precedence", async (t) => {

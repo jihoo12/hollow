@@ -8,8 +8,8 @@ import * as oauth from "./oauth.ts";
 import { buildInitialMessages } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
 import {
-  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, replaceMessages, runSessionTurn,
-  sessionEffort, sessionModel, showSessionId,
+  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
+  runSessionTurn, sessionEffort, sessionModel, showSessionId, undoProfile,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -188,6 +188,8 @@ export class Repl {
       "/new": () => this.switchSession(null),
       "/clear": () => this.clear(),
       "/context": () => ui.print(context.describe(this.session.messages)),
+      "/diff": () => ui.print(profileDiffText(this.args, this.session)),
+      "/undo": async () => ui.eprint(`[${await undoProfile(this.args, this.session)}]`),
     };
   }
 
@@ -197,7 +199,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /context  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /context  /diff  /undo  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {

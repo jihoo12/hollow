@@ -1,3 +1,4 @@
 .env
 .hollow/
 node_modules/
+profiles/.snapshots/
