@@ -1,0 +1,22 @@
+{
+  "name": "hollow",
+  "version": "0.2.0",
+  "description": "A lightweight AI agent harness on Node.js alone: no dependencies, no build step",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "hollow": "bin/hollow.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "check": "tsc -p ."
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "@types/node": "^24.0.0"
+  }
+}

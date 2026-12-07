@@ -1,0 +1,217 @@
+/** The built-in bash tool, and profile tools loaded from tools/*.ts. */
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { Interrupted, throwIfAborted } from "./abort.ts";
+import type { Handler, Handlers, ToolArgs, ToolSpec } from "./types.ts";
+import { errorText, isRecord } from "./types.ts";
+import * as ui from "./ui.ts";
+
+export const MAX_OUTPUT_CHARS = 20_000;
+export const RESERVED_NAMES = new Set(["bash", "context"]);
+export const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+export const TOOL_FILE = /^[^_.].*(?<!\.d)\.(ts|mts|js|mjs)$/;
+const KILL_GRACE_MS = 5_000;
+
+export const TOOLS: ToolSpec[] = [
+  {
+    type: "function",
+    function: {
+      name: "bash",
+      description: "Execute a bash command and return its output and exit code.",
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string", description: "The bash command to run." } },
+        required: ["command"],
+      },
+    },
+  },
+];
+
+/** Keep the head and the tail: errors and summaries usually come last. */
+export function truncate(text: string): string {
+  if (text.length <= MAX_OUTPUT_CHARS) return text;
+  const half = MAX_OUTPUT_CHARS / 2;
+  let head = half;
+  let tail = text.length - half;
+  if (/[\uD800-\uDBFF]/.test(text[head - 1])) head--; // don't split a surrogate pair
+  if (/[\uDC00-\uDFFF]/.test(text[tail])) tail++;
+  return `${text.slice(0, head)}\n...[truncated ${tail - head} chars]...\n${text.slice(tail)}`;
+}
+
+/** Kill the command and everything it started (its own process group). */
+function killGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+}
+
+function signalCode(signal: NodeJS.Signals | null): number {
+  return signal ? -(os.constants.signals[signal] ?? 1) : -1;
+}
+
+/**
+ * Run a command in bash with empty stdin and stderr merged into stdout. The command gets its own process
+ * group, so a timeout or an interrupt kills whatever it started in the background too.
+ */
+export function runBash(command: string, timeout = 30, signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal);
+  const shell = fs.existsSync("/bin/bash") ? "/bin/bash" : "bash";
+  // The outer shell sends stderr into the same pipe as stdout (so the two interleave exactly as written),
+  // then becomes "bash -c <command>".
+  const child = spawn(shell, ["-c", 'exec 2>&1; exec "$0" -c "$1"', shell, command], {
+    stdio: ["ignore", "pipe", "ignore"],
+    detached: true,
+  });
+  const chunks: Buffer[] = [];
+  child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+
+  return new Promise((resolve, reject) => {
+    let note = "";
+    let forced: number | null = null;
+    let exitCode: number | null = null;
+    let finished = false;
+    let graceTimer: NodeJS.Timeout | undefined;
+
+    const finish = (error?: unknown) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      signal?.removeEventListener("abort", onAbort);
+      child.stdout.destroy();
+      if (error) return reject(error);
+      const output = truncate(Buffer.concat(chunks).toString("utf8") + note);
+      resolve(`${output}\n[exit_code=${forced ?? exitCode}]`.replace(/^\n+/, ""));
+    };
+    // Wait for the pipe to close, but not forever: a descendant may have escaped the group and hold it.
+    const stopAndDrain = (then: () => void) => {
+      killGroup(child.pid);
+      graceTimer = setTimeout(then, KILL_GRACE_MS);
+      child.once("close", then);
+    };
+    const onAbort = () => stopAndDrain(() => finish(signal?.reason ?? new Interrupted()));
+    const timer = setTimeout(() => {
+      note = `\n[timed out after ${timeout}s]`;
+      forced = 124;
+      stopAndDrain(() => finish());
+    }, timeout * 1000);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("error", (error) => finish(error));
+    child.once("exit", (code, sig) => {
+      exitCode = code ?? signalCode(sig);
+    });
+    child.once("close", () => {
+      if (forced === null && !signal?.aborted) finish();
+    });
+  });
+}
+
+export interface ExecuteOptions {
+  timeout: number;
+  confirm: boolean;
+  handlers?: Handlers;
+  signal?: AbortSignal;
+}
+
+export async function executeTool(name: string, rawArgs: string, options: ExecuteOptions): Promise<string> {
+  const handlers = options.handlers ?? {};
+  if (name !== "bash" && !Object.hasOwn(handlers, name)) return `[error] unknown tool: ${name}`;
+  let args: ToolArgs;
+  let command = "";
+  try {
+    const parsed: unknown = rawArgs ? JSON.parse(rawArgs) : {};
+    if (!isRecord(parsed)) throw new TypeError("arguments must be a JSON object");
+    args = parsed;
+    if (name === "bash") {
+      if (typeof args.command !== "string") throw new TypeError("'command' must be a string");
+      command = args.command;
+    }
+  } catch (error) {
+    return `[error] invalid arguments: ${errorText(error)}`;
+  }
+
+  const out = ui.current();
+  out.toolCall(name, name === "bash" ? command : rawArgs);
+  if (options.confirm && !(await out.confirm(options.signal))) return "[denied by user]";
+
+  let result: string;
+  if (name === "bash") {
+    result = await runBash(command, options.timeout, options.signal);
+  } else {
+    try {
+      const value = await handlers[name](args);
+      result = truncate(typeof value === "string" ? value : (JSON.stringify(value, jsonSafe) ?? "null"));
+    } catch (error) {
+      if (error instanceof Interrupted) throw error;
+      const trace = error instanceof Error ? (error.stack ?? errorText(error)) : String(error);
+      result = "[error] tool raised:\n" + truncate(trace);
+    }
+  }
+  out.toolResult(name, result);
+  return result;
+}
+
+function jsonSafe(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? String(value) : value;
+}
+
+export interface LoadedTools {
+  specs: ToolSpec[];
+  handlers: Handlers;
+  errors: string[];
+}
+
+/**
+ * Load profile tools from tools/*.ts (or .js/.mjs). Each file exports SPEC = {name, description, parameters}
+ * and run(args). A file is imported again whenever it changes, so an edit applies on the next step.
+ */
+export async function loadTools(profile: string): Promise<LoadedTools> {
+  const specs: ToolSpec[] = [...TOOLS];
+  const handlers: Handlers = {};
+  const errors: string[] = [];
+  const dir = path.join(profile, "tools");
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir).filter((file) => TOOL_FILE.test(file)).sort();
+  } catch {
+    return { specs, handlers, errors };
+  }
+  for (const file of files) {
+    try {
+      const full = path.join(dir, file);
+      const stat = fs.statSync(full);
+      if (!stat.isFile()) continue;
+      const url = `${pathToFileURL(full).href}?v=${stat.mtimeMs}-${stat.size}`;
+      const module = await import(url);
+      const spec: unknown = module.SPEC;
+      if (!isRecord(spec)) throw new TypeError("missing SPEC export (an object with name, description, parameters)");
+      const name = spec.name;
+      if (typeof name !== "string" || !TOOL_NAME.test(name)) throw new Error(`invalid tool name ${JSON.stringify(name)}`);
+      if (RESERVED_NAMES.has(name) || Object.hasOwn(handlers, name)) throw new Error(`duplicate tool name '${name}'`);
+      if (typeof module.run !== "function") throw new TypeError("missing run(args) export");
+      const parameters = isRecord(spec.parameters) ? spec.parameters : { type: "object", properties: {} };
+      specs.push({
+        type: "function",
+        function: { name, description: String(spec.description ?? ""), parameters },
+      });
+      handlers[name] = module.run as Handler;
+    } catch (error) {
+      const kind = error instanceof Error ? error.name : "Error";
+      errors.push(`tools/${file}: ${kind}: ${errorText(error).split("\n")[0]}`);
+    }
+  }
+  return { specs, handlers, errors };
+}

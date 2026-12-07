@@ -1,0 +1,634 @@
+/**
+ * Local browser UI (--web): the same agent behind a page instead of the terminal.
+ *
+ * The page comes from the active profile's ui/ folder when it has an index.html, so the agent can rebuild
+ * its own interface; otherwise from the built-in src/web/. /_safe/ always serves the built-in page. Open
+ * pages reload when the profile's UI files change. The API is described in src/web/API.md.
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+
+import { interrupt, isInterrupt } from "./abort.ts";
+import { buildInitialMessages } from "./agent.ts";
+import * as context from "./context.ts";
+import * as oauth from "./oauth.ts";
+import {
+  applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName, profileUiDir, WEB_DIR,
+} from "./profiles.ts";
+import {
+  activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
+  runSessionTurn, sessionEffort, sessionModel,
+} from "./sessions.ts";
+import { listSessions } from "./storage.ts";
+import type { Args, Message, Session } from "./types.ts";
+import { errorText, isRecord } from "./types.ts";
+import * as ui from "./ui.ts";
+
+export const DEFAULT_PORT = 8765;
+export const KEEPALIVE_MS = 15_000; // between SSE comments, so dead connections are noticed
+export const UI_POLL_MS = 700; // how often the profile's UI files are checked for changes
+export const MAX_BODY = 1 << 20;
+const MAX_UI_FILES = 2_000;
+export const CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".wasm": "application/wasm",
+};
+
+/** Injected into served pages: reloads the page when the profile's UI files change. */
+export const LIVE_SCRIPT = `(() => {
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (fromHash) sessionStorage.setItem("hollow-token", fromHash);
+  const token = sessionStorage.getItem("hollow-token");
+  if (!token) return;
+  let delay = 1000;
+  async function listen() {
+    try {
+      const response = await fetch("/api/events", { headers: { "X-Hollow-Token": token } });
+      if (response.status === 401) return;
+      if (response.ok) {
+        delay = 1000;
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          let end;
+          while ((end = buffer.indexOf("\\n\\n")) >= 0) {
+            const block = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            if (block.startsWith("data: ") && JSON.parse(block.slice(6)).type === "ui_changed") location.reload();
+          }
+        }
+      }
+    } catch {}
+    setTimeout(listen, delay);
+    delay = Math.min(delay * 2, 10000);
+  }
+  listen();
+})();
+`;
+
+export class Busy extends Error {
+  constructor() {
+    super("hollow is busy with a turn. Wait for it or press Stop.");
+    this.name = "Busy";
+  }
+}
+
+type Subscriber = (line: string) => void;
+
+/** Fans events out to every open page, and replays the running turn to pages that join late. */
+export class Hub {
+  subscribers = new Set<Subscriber>();
+  turn: string[] = [];
+  confirmId: string | null = null;
+  private answer: ((allow: boolean) => void) | null = null;
+
+  /** Send an event that is part of the turn (replayed to pages that connect mid-turn). */
+  emit(type: string, data: Record<string, unknown> = {}): void {
+    const line = JSON.stringify({ type, ...data });
+    this.turn.push(line);
+    for (const subscriber of this.subscribers) subscriber(line);
+  }
+
+  /** Send an event only to the pages open right now. */
+  broadcast(type: string, data: Record<string, unknown> = {}): void {
+    const line = JSON.stringify({ type, ...data });
+    for (const subscriber of this.subscribers) subscriber(line);
+  }
+
+  startTurn(text: string): void {
+    this.turn = [];
+    this.emit("turn_start", { text });
+  }
+
+  endTurn(): void {
+    this.emit("idle");
+    this.turn = [];
+  }
+
+  subscribe(subscriber: Subscriber): () => void {
+    for (const line of this.turn) subscriber(line);
+    this.subscribers.add(subscriber);
+    return () => this.subscribers.delete(subscriber);
+  }
+
+  /** Wait until a page answers (or the turn is stopped). */
+  askConfirm(signal?: AbortSignal): Promise<boolean> {
+    const id = crypto.randomBytes(8).toString("hex");
+    this.confirmId = id;
+    this.emit("confirm", { id });
+    return new Promise<boolean>((resolve, reject) => {
+      const onAbort = () => {
+        this.answer = null;
+        reject(signal?.reason);
+      };
+      this.answer = (allow) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(allow);
+      };
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }).finally(() => {
+      this.confirmId = null;
+      this.emit("confirmed", { id });
+    });
+  }
+
+  answerConfirm(id: string, allow: boolean): boolean {
+    if (id !== this.confirmId || !this.answer) return false;
+    const answer = this.answer;
+    this.answer = null;
+    answer(allow);
+    return true;
+  }
+}
+
+/** ui.Frontend that turns a turn's output into events for the page. */
+export class WebFrontend implements ui.Frontend {
+  hub: Hub;
+
+  constructor(hub: Hub) {
+    this.hub = hub;
+  }
+
+  text(chunk: string): void {
+    this.hub.emit("text", { text: chunk });
+  }
+
+  textEnd(): void {
+    this.hub.emit("text_end");
+  }
+
+  message(content: string): void {
+    this.hub.emit("message", { text: content });
+  }
+
+  toolCall(name: string, detail: string): void {
+    this.hub.emit("tool_call", { name, detail });
+  }
+
+  confirm(signal?: AbortSignal): Promise<boolean> {
+    return this.hub.askConfirm(signal);
+  }
+
+  toolResult(name: string, result: string): void {
+    this.hub.emit("tool_result", { name, result });
+  }
+
+  notice(text: string): void {
+    this.hub.emit("notice", { text });
+  }
+}
+
+export function sessionSummary(session: Session): Record<string, unknown> {
+  return {
+    id: session.id,
+    updated_at: session.updated_at,
+    messages: session.messages.length,
+    preview: firstUserText(session).split(/\s+/).filter(Boolean).join(" ").slice(0, 80),
+  };
+}
+
+/** What the page shows of a stored message: no opaque reasoning items. */
+export function visibleMessage(message: Message): Record<string, unknown> {
+  const shown: Record<string, unknown> = {};
+  for (const key of ["role", "content", "tool_calls", "tool_call_id"]) {
+    if (key in message) shown[key] = message[key];
+  }
+  return shown;
+}
+
+/** A cheap fingerprint of a folder's files (paths, sizes, times), to notice edits by polling. */
+export function folderSignature(dir: string | null): string {
+  if (dir === null) return "builtin";
+  const parts: string[] = [dir];
+  const walk = (current: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (parts.length > MAX_UI_FILES) return;
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else {
+        try {
+          const stat = fs.statSync(full);
+          parts.push(`${full}:${stat.size}:${stat.mtimeMs}`);
+        } catch {
+          // removed while walking
+        }
+      }
+    }
+  };
+  walk(dir);
+  return crypto.createHash("sha1").update(parts.join("\n")).digest("hex");
+}
+
+/** The file under root that a URL path names, or null if it escapes root or doesn't exist. */
+export function resolveStatic(root: string, urlPath: string): string | null {
+  let relative: string;
+  try {
+    relative = decodeURIComponent(urlPath);
+  } catch {
+    return null;
+  }
+  if (relative.includes("\0")) return null;
+  let file = path.resolve(root, "." + path.posix.normalize("/" + relative));
+  const inside = path.relative(root, file);
+  if (inside.startsWith("..") || path.isAbsolute(inside)) return null;
+  try {
+    if (fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+    return fs.statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+export function injectLiveReload(html: string): string {
+  const tag = '<script src="/_hollow/live.js"></script>';
+  const at = html.toLowerCase().lastIndexOf("</body>");
+  return at >= 0 ? html.slice(0, at) + tag + html.slice(at) : html + tag;
+}
+
+export class WebApp {
+  args: Args;
+  credentials: oauth.Credentials | null;
+  authMode: string;
+  session: Session;
+  hub = new Hub();
+  token = crypto.randomBytes(24).toString("base64url");
+  port = 0;
+  busy = false; // a turn or command holds the session
+  /** The running turn: aborted by Stop. */
+  controller: AbortController | null = null;
+  /** Settles when the running turn has finished and been saved. */
+  running: Promise<void> = Promise.resolve();
+  server: http.Server | null = null;
+  private uiSignature = "";
+  private poller: NodeJS.Timeout | undefined;
+
+  constructor(args: Args, credentials: oauth.Credentials | null, session: Session) {
+    this.args = args;
+    this.credentials = credentials;
+    this.authMode = authModeOf(credentials);
+    this.session = session;
+  }
+
+  // ---- state ------------------------------------------------------------------------------------
+
+  state(): Record<string, unknown> {
+    const { args, session } = this;
+    const current = profileName(args, session);
+    const profiles = listProfiles(args.profilesDir);
+    return {
+      session: { id: session.id, saved: session.updated_at !== null },
+      model: sessionModel(args, this.authMode, session),
+      effort: sessionEffort(args, session) ?? "default",
+      efforts: [...EFFORT_LEVELS],
+      profile: current,
+      profiles: profiles.length ? profiles : [current],
+      ui: this.uiRoot() === WEB_DIR ? "builtin" : "profile",
+      auth_mode: this.authMode,
+      confirm: args.confirm,
+      context_tokens: context.estimateTokens(session.messages),
+      context_warn: contextWarn(args, session),
+      messages: session.messages.filter((message) => message.role !== "system").map(visibleMessage),
+      sessions: listSessions(args.sessionsDir).map(sessionSummary),
+      busy: this.busy,
+      pending_confirm: this.hub.confirmId,
+    };
+  }
+
+  /** Models and efforts the account offers (OAuth only; may need the network). */
+  async options(): Promise<Record<string, unknown>> {
+    const result: Record<string, unknown> = { models: [], efforts: [...EFFORT_LEVELS] };
+    if (!this.credentials) return result;
+    try {
+      result.models = (await oauth.listModels(this.credentials)).map(([slug, name]) => ({ slug, name }));
+      const model = sessionModel(this.args, this.authMode, this.session);
+      const supported = ((await oauth.supportedEfforts(this.credentials, model)) ?? []).filter((level) =>
+        (EFFORT_LEVELS as readonly string[]).includes(level),
+      );
+      if (supported.length) result.efforts = supported;
+    } catch (error) {
+      result.error = errorText(error);
+    }
+    return result;
+  }
+
+  /** The folder pages are served from: the profile's ui/ if it has an index.html, else the built-in page. */
+  uiRoot(): string {
+    try {
+      return profileUiDir(profileDir(this.args, this.session)) ?? WEB_DIR;
+    } catch {
+      return WEB_DIR;
+    }
+  }
+
+  /** Tell open pages to reload if the UI they were served from changed. */
+  checkUi(): void {
+    const root = this.uiRoot();
+    const signature = folderSignature(root === WEB_DIR ? null : root);
+    if (this.uiSignature && signature !== this.uiSignature) this.hub.broadcast("ui_changed");
+    this.uiSignature = signature;
+  }
+
+  // ---- turns ------------------------------------------------------------------------------------
+
+  send(text: string): void {
+    text = text.trim();
+    if (!text) throw new Error("Empty message.");
+    if (this.busy) throw new Busy();
+    this.busy = true;
+    this.controller = new AbortController();
+    this.running = this.turn(text, this.controller.signal);
+  }
+
+  private async turn(text: string, signal: AbortSignal): Promise<void> {
+    this.hub.startTurn(text);
+    try {
+      await ui.use(new WebFrontend(this.hub), () =>
+        runSessionTurn(this.args, this.session, this.credentials, text, signal),
+      );
+    } catch (error) {
+      if (!isInterrupt(error)) this.hub.emit("error", { text: errorText(error) });
+    } finally {
+      this.busy = false;
+      this.controller = null;
+      this.hub.endTurn();
+    }
+  }
+
+  stop(): boolean {
+    if (!this.controller || this.controller.signal.aborted) return false;
+    interrupt(this.controller);
+    return true;
+  }
+
+  // ---- commands ---------------------------------------------------------------------------------
+
+  async command(action: string, value: string): Promise<void> {
+    const handlers: Record<string, (value: string) => Promise<void> | void> = {
+      model: (v) => void (this.args.model = v || null),
+      effort: (v) => void (this.args.effort = normalizeEffort(v) ?? "default"),
+      profile: (v) => this.setProfile(v),
+      new_profile: (v) => this.newProfile(v),
+      confirm: (v) => void (this.args.confirm = ["1", "true", "on"].includes(v)),
+      new_session: () => this.switchSession(null),
+      resume: (v) => this.switchSession(v || ""),
+      clear: () => this.clear(),
+    };
+    const handler = Object.hasOwn(handlers, action) ? handlers[action] : null;
+    if (!handler) throw new Error(`Unknown command '${action}'.`);
+    if (this.busy) throw new Busy();
+    this.busy = true;
+    try {
+      await handler(value.trim());
+    } finally {
+      this.busy = false;
+    }
+    this.checkUi(); // a profile switch may change the page
+  }
+
+  private async setProfile(name: string): Promise<void> {
+    const previous = this.args.profile;
+    this.args.profile = name;
+    try {
+      await applySystemPrompt(this.args, this.session);
+    } catch (error) {
+      this.args.profile = previous;
+      throw error;
+    }
+  }
+
+  private async newProfile(name: string): Promise<void> {
+    createProfile(this.args.profilesDir, name, profileDir(this.args, this.session));
+    await this.setProfile(name);
+  }
+
+  private async switchSession(resume: string | null): Promise<void> {
+    this.session = await activateSession(this.args, this.authMode, resume);
+  }
+
+  private async clear(): Promise<void> {
+    const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
+    await replaceMessages(this.args, this.session, this.authMode, initial);
+  }
+
+  // ---- server -----------------------------------------------------------------------------------
+
+  async serve(port: number): Promise<http.Server> {
+    const server = http.createServer((request, response) => {
+      this.handle(request, response).catch((error) => {
+        if (!response.headersSent) json(response, 500, { error: errorText(error) });
+        else response.destroy();
+      });
+    });
+    const listen = (at: number) =>
+      new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(at, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+    try {
+      await listen(port);
+    } catch (error) {
+      if (port === 0) throw error;
+      await listen(0);
+    }
+    const address = server.address();
+    this.port = address && typeof address === "object" ? address.port : port;
+    this.server = server;
+    this.checkUi();
+    this.poller = setInterval(() => this.checkUi(), UI_POLL_MS);
+    this.poller.unref();
+    return server;
+  }
+
+  async close(): Promise<void> {
+    clearInterval(this.poller);
+    if (!this.server) return;
+    const server = this.server;
+    this.server = null;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  async run(): Promise<void> {
+    const port = this.args.port ?? DEFAULT_PORT;
+    await this.serve(port);
+    const base = `http://127.0.0.1:${this.port}`;
+    const url = `${base}/#token=${this.token}`;
+    ui.eprint(`hollow web UI: ${url}  (Ctrl+C to quit)`);
+    ui.eprint(`built-in page, whatever the profile's ui/ holds: ${base}/_safe/#token=${this.token}`);
+    if (!this.args.noBrowser) ui.browser.open(url);
+    await new Promise<void>((resolve) => process.once("SIGINT", () => resolve()));
+    ui.eprint();
+    this.stop();
+    await this.running; // the stopped turn saves its progress
+    await this.close();
+  }
+
+  // ---- HTTP -------------------------------------------------------------------------------------
+
+  private hostOk(request: http.IncomingMessage): boolean {
+    // Refuse other host names, so a DNS-rebinding page cannot pose as this origin.
+    const host = request.headers.host ?? "";
+    return host === `127.0.0.1:${this.port}` || host === `localhost:${this.port}`;
+  }
+
+  private tokenOk(request: http.IncomingMessage): boolean {
+    const given = Buffer.from(String(request.headers["x-hollow-token"] ?? ""));
+    const expected = Buffer.from(this.token);
+    return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+  }
+
+  async handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    if (!this.hostOk(request)) return json(response, 403, { error: "Unexpected Host header." });
+    const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+    const method = request.method ?? "GET";
+
+    if (!pathname.startsWith("/api/")) {
+      if (method !== "GET" && method !== "HEAD") return json(response, 405, { error: "Method not allowed." });
+      return this.page(pathname, response);
+    }
+    if (!this.tokenOk(request)) {
+      return json(response, 401, { error: "Missing or wrong token. Open the URL printed in the terminal." });
+    }
+    try {
+      if (method === "GET") {
+        if (pathname === "/api/state") return json(response, 200, this.state());
+        if (pathname === "/api/options") return json(response, 200, await this.options());
+        if (pathname === "/api/events") return this.events(request, response);
+      } else if (method === "POST") {
+        const data = await readBody(request);
+        if (pathname === "/api/send") {
+          this.send(String(data.text ?? ""));
+          return json(response, 202, { ok: true });
+        }
+        if (pathname === "/api/stop") return json(response, 200, { stopping: this.stop() });
+        if (pathname === "/api/confirm") {
+          const answered = this.hub.answerConfirm(String(data.id ?? ""), Boolean(data.allow));
+          return json(response, answered ? 200 : 409, { ok: answered });
+        }
+        if (pathname === "/api/command") {
+          await this.command(String(data.action ?? ""), String(data.value ?? ""));
+          return json(response, 200, this.state());
+        }
+      }
+    } catch (error) {
+      if (error instanceof Busy) return json(response, 409, { error: error.message });
+      return json(response, 400, { error: errorText(error) });
+    }
+    json(response, 404, { error: "Not found." });
+  }
+
+  /** Static files: the active UI at /, the built-in page at /_safe/, and the live-reload script. */
+  private page(pathname: string, response: http.ServerResponse): void {
+    if (pathname === "/_hollow/live.js") {
+      return send(response, 200, LIVE_SCRIPT, TYPES[".js"]);
+    }
+    if (pathname === "/_safe") {
+      response.writeHead(308, { Location: "/_safe/" });
+      return void response.end();
+    }
+    const safe = pathname.startsWith("/_safe/");
+    const root = safe ? WEB_DIR : this.uiRoot();
+    const file = resolveStatic(root, safe ? pathname.slice("/_safe".length) : pathname);
+    if (file === null) return json(response, 404, { error: "Not found." });
+    const type = TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+    let body: Buffer | string = fs.readFileSync(file);
+    if (!safe && type.startsWith("text/html")) body = injectLiveReload(body.toString("utf8"));
+    send(response, 200, body, type);
+  }
+
+  private events(request: http.IncomingMessage, response: http.ServerResponse): void {
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "close",
+      "X-Accel-Buffering": "no",
+    });
+    response.write(": hello\n\n");
+    const unsubscribe = this.hub.subscribe((line) => response.write(`data: ${line}\n\n`));
+    const keepalive = setInterval(() => response.write(": keepalive\n\n"), KEEPALIVE_MS);
+    const stop = () => {
+      clearInterval(keepalive);
+      unsubscribe();
+    };
+    request.once("close", stop);
+    response.once("error", stop);
+  }
+}
+
+class BadRequest extends Error {}
+
+function headers(type: string, length: number): http.OutgoingHttpHeaders {
+  const result: http.OutgoingHttpHeaders = {
+    "Content-Type": type,
+    "Content-Length": length,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  };
+  if (type.startsWith("text/html")) result["Content-Security-Policy"] = CSP;
+  return result;
+}
+
+function send(response: http.ServerResponse, status: number, body: string | Buffer, type: string): void {
+  const data = typeof body === "string" ? Buffer.from(body) : body;
+  response.writeHead(status, headers(type, data.length));
+  response.end(data);
+}
+
+function json(response: http.ServerResponse, status: number, data: unknown): void {
+  send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
+}
+
+async function readBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new BadRequest("Request too large.");
+    chunks.push(chunk as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new BadRequest("Invalid JSON.");
+  }
+  if (!isRecord(data)) throw new BadRequest("Expected a JSON object.");
+  return data;
+}

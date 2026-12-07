@@ -1,0 +1,103 @@
+# hollow web UI API
+
+This is the contract between a page and `hollow --web`. The built-in page (`index.html` next to this file)
+uses exactly this API. To build your own UI, put it in your profile's `ui/` folder: once `ui/index.html`
+exists it is served at `/` instead of the built-in page.
+
+## Files
+
+- Every file in `ui/` is served at its path (`ui/app.js` → `/app.js`), with no token needed.
+- `/_safe/` always serves the built-in page, whatever `ui/` holds. If a UI breaks, the user can still
+  talk to you there and you can fix it.
+- Open pages reload by themselves when any file in `ui/` changes: hollow adds
+  `<script src="/_hollow/live.js"></script>` to every HTML page it serves from `ui/`. You don't need to
+  do anything for that, but don't rely on page state surviving an edit.
+- Pages are served with this Content-Security-Policy:
+  `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'`.
+  Inline scripts and styles work. Nothing loads from other origins (no CDNs): to use a library,
+  save its file in `ui/`.
+
+## Token
+
+The URL hollow prints is `http://127.0.0.1:<port>/#token=<token>`. Every `/api/` request must send the
+token in an `X-Hollow-Token` header. The live-reload script copies it from the URL fragment into
+`sessionStorage["hollow-token"]`, so a page reads it like this:
+
+```js
+const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
+if (fromHash) sessionStorage.setItem("hollow-token", fromHash);
+const token = sessionStorage.getItem("hollow-token") || "";
+const api = async (path, body) => {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Hollow-Token": token, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+};
+```
+
+Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token), 404, or 409
+(busy: a turn is running).
+
+## Endpoints
+
+| Method | Path | Body | Reply |
+| --- | --- | --- | --- |
+| GET | `/api/state` | | the state object below |
+| GET | `/api/options` | | `{models: [{slug, name}], efforts: [...], error?}`: what the account offers (may be slow) |
+| GET | `/api/events` | | server-sent events (below) |
+| POST | `/api/send` | `{text}` | 202 `{ok: true}`: starts a turn |
+| POST | `/api/stop` | `{}` | `{stopping: bool}`: interrupts the turn (progress is saved) |
+| POST | `/api/confirm` | `{id, allow}` | 200 or 409: answers a `confirm` event |
+| POST | `/api/command` | `{action, value}` | the new state object |
+
+Commands (`action`, with `value` as a string): `model` (name, empty = default), `effort` (none, low,
+medium, high, xhigh, max, default), `profile` (switch), `new_profile` (copy the current profile under a new
+name and switch), `confirm` ("1"/"0": ask before each bash command), `new_session`, `resume` (session ID or
+prefix, empty = latest), `clear` (empty the conversation). Commands return 409 while a turn runs.
+
+### State object
+
+```json
+{
+  "session": {"id": "20261207-101500-a1b2c3d4", "saved": true},
+  "model": "gpt-5.6-sol", "effort": "default", "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
+  "profile": "default", "profiles": ["default"], "ui": "profile",
+  "auth_mode": "oauth", "confirm": false,
+  "context_tokens": 1234, "context_warn": 100000,
+  "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": null, "tool_calls": [...]},
+               {"role": "tool", "tool_call_id": "call_1", "content": "...\n[exit_code=0]"}],
+  "sessions": [{"id": "...", "updated_at": "...", "messages": 4, "preview": "first question"}],
+  "busy": false, "pending_confirm": null
+}
+```
+
+`messages` has no system prompt. An assistant message's `tool_calls` are
+`{id, type: "function", function: {name, arguments}}` where `arguments` is a JSON string (for bash:
+`{"command": "..."}`); the matching `tool` message carries the output. `ui` is `"profile"` when `ui/` is
+served, `"builtin"` otherwise. `pending_confirm` is the id of a confirm waiting for an answer.
+
+## Events
+
+`/api/events` is a stream of `data: <json>` lines, each event followed by a blank line, with
+`: keepalive` comments in between. `EventSource` can't send headers, so read it with `fetch` and a
+stream reader (see the built-in page's `listen()`). A page that connects mid-turn first gets the turn's
+events so far.
+
+| type | fields | meaning |
+| --- | --- | --- |
+| `turn_start` | `text` | a turn began with this user message |
+| `text` | `text` | a piece of streamed model output |
+| `text_end` | | the streamed output is complete |
+| `message` | `text` | model output that was not streamed |
+| `tool_call` | `name`, `detail` | a tool is about to run (`detail`: the bash command, or the raw arguments) |
+| `confirm` | `id` | waiting for `/api/confirm` before running it |
+| `confirmed` | `id` | that question was answered (by any page) or dropped |
+| `tool_result` | `name`, `result` | the tool's output |
+| `notice` | `text` | a status line from the harness (retries, "progress saved") |
+| `error` | `text` | the turn failed |
+| `idle` | | the turn is over: fetch `/api/state` for the saved result |
+| `ui_changed` | | the files in `ui/` changed (the live-reload script reloads the page) |

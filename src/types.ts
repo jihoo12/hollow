@@ -1,0 +1,79 @@
+/** Shapes shared across modules: chat messages, tool specs and sessions. */
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface Message {
+  role: string; // "system" | "user" | "assistant" | "tool"
+  content?: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  reasoning_items?: unknown[]; // opaque Responses API items, sent back as they came
+  usage?: { input_tokens?: number };
+  [key: string]: unknown;
+}
+
+export interface ToolSpec {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+export type ToolArgs = Record<string, unknown>;
+export type Handler = (args: ToolArgs) => unknown;
+export type Handlers = Record<string, Handler>;
+
+export interface Session {
+  id: string;
+  model: string;
+  auth_mode: string;
+  created_at: string;
+  updated_at: string | null;
+  messages: Message[];
+  effort?: string;
+  profile?: string;
+  [key: string]: unknown;
+}
+
+export type TextCallback = (text: string) => void;
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name;
+  return String(error);
+}
+
+/** Command-line options. Front ends change model, effort, profile and confirm while running. */
+export interface Args {
+  prompt: string[];
+  model: string | null;
+  effort: string | null;
+  baseUrl: string | null;
+  apiKey: string;
+  auth: "auto" | "api-key" | "oauth";
+  clientId: string | null;
+  oauthPort: number;
+  system: string | null;
+  promptFile: string | null;
+  profile: string | null;
+  profilesDir: string;
+  sessionsDir: string;
+  maxSteps: number;
+  timeout: number;
+  contextWarn: number | null;
+  confirm: boolean;
+  web: boolean;
+  port: number | null;
+  noBrowser: boolean;
+  resume: string | null; // null: new session, "": latest, else an ID or prefix
+  sessions: boolean;
+  login: boolean;
+  logout: boolean;
+  models: boolean;
+  help: boolean;
+}

@@ -1,0 +1,137 @@
+/** Active session state: model, effort, profile, and running a turn. */
+
+import { isInterrupt } from "./abort.ts";
+import * as agent from "./agent.ts";
+import * as llm from "./llm.ts";
+import * as oauth from "./oauth.ts";
+import { applySystemPrompt, makeRefresh, profileConfig, profileName } from "./profiles.ts";
+import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
+import type { Args, Message, Session } from "./types.ts";
+import { errorText } from "./types.ts";
+import * as ui from "./ui.ts";
+
+export const EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+
+export function normalizeEffort(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const cleaned = value.trim().toLowerCase();
+  if (["", "default", "off", "clear"].includes(cleaned)) return null;
+  if (!(EFFORT_LEVELS as readonly string[]).includes(cleaned)) {
+    throw new Error(`Invalid effort '${value}'. Choose one of: ${EFFORT_LEVELS.join(", ")}, default.`);
+  }
+  return cleaned;
+}
+
+/** Effort precedence: --effort > profile config.json > saved session > model default. */
+export function sessionEffort(args: Args, session?: Session | null): string | null {
+  if (args.effort !== null) return normalizeEffort(args.effort);
+  const configured = profileConfig(args, session).effort;
+  if (typeof configured === "string") {
+    try {
+      return normalizeEffort(configured);
+    } catch {
+      // a bad value in config.json falls through
+    }
+  }
+  if (session && typeof session.effort === "string") return normalizeEffort(session.effort);
+  return null;
+}
+
+/** Model precedence: -m > profile config.json > environment > saved session (same auth) > default. */
+export function sessionModel(args: Args, authMode: string, session?: Session | null): string {
+  const [envName, fallback] =
+    authMode === "oauth" ? ["OPENAI_OAUTH_MODEL", oauth.DEFAULT_MODEL] : ["OPENAI_MODEL", llm.DEFAULT_MODEL];
+  const saved = session && session.auth_mode === authMode ? session.model : null;
+  const configured = profileConfig(args, session).model;
+  const fromConfig = typeof configured === "string" && configured.trim() ? configured : null;
+  return args.model || fromConfig || process.env[envName] || saved || fallback;
+}
+
+export function contextWarn(args: Args, session?: Session | null): number {
+  if (args.contextWarn !== null) return args.contextWarn;
+  const configured = profileConfig(args, session).context_warn;
+  if (typeof configured === "number" && Number.isInteger(configured)) return configured;
+  return agent.DEFAULT_CONTEXT_WARN;
+}
+
+export async function activateSession(args: Args, authMode: string, resume: string | null): Promise<Session> {
+  const session = resume === null ? newSession(sessionModel(args, authMode), authMode, []) : loadSession(args.sessionsDir, resume);
+  await applySystemPrompt(args, session);
+  return session;
+}
+
+export function firstUserText(session: Session): string {
+  const first = session.messages.find((message) => message.role === "user");
+  return String(first?.content ?? "");
+}
+
+export function printSessions(directory: string): void {
+  const sessions = listSessions(directory);
+  if (!sessions.length) ui.print("No saved sessions.");
+  for (const session of sessions) {
+    let preview = firstUserText(session).split(/\s+/).filter(Boolean).join(" ");
+    if (Array.from(preview).length > 48) preview = Array.from(preview).slice(0, 47).join("") + "…";
+    const count = String(session.messages.length).padStart(3);
+    ui.print(`${session.id}  ${session.updated_at}  ${count} messages  ${preview}`.trimEnd());
+  }
+}
+
+export function authModeOf(credentials: oauth.Credentials | null): string {
+  return credentials ? "oauth" : "api-key";
+}
+
+/** Run a turn and save it. A turn that fails after the model made progress is saved too. */
+export async function runSessionTurn(
+  args: Args,
+  session: Session,
+  credentials: oauth.Credentials | null,
+  userInput: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const authMode = authModeOf(credentials);
+  const model = sessionModel(args, authMode, session);
+  const effort = sessionEffort(args, session);
+  const refresh = makeRefresh(args, session);
+  const messages: Message[] = [...session.messages];
+  const profile = profileName(args, session);
+  const save = () => saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile);
+  try {
+    await agent.runTurn(messages, userInput, {
+      baseUrl: args.baseUrl || llm.DEFAULT_BASE_URL,
+      apiKey: args.apiKey,
+      model,
+      maxSteps: args.maxSteps,
+      timeout: args.timeout,
+      confirm: args.confirm,
+      credentials,
+      effort,
+      refresh,
+      contextWarn: contextWarn(args, session),
+      signal,
+    });
+  } catch (error) {
+    if (JSON.stringify(messages) !== JSON.stringify(session.messages)) {
+      await save(); // the model made progress: keep it
+      const reason = isInterrupt(error) ? "interrupted" : errorText(error);
+      ui.current().notice(`turn stopped (${reason}); progress saved. Say 'continue' to pick up.`);
+    }
+    throw error;
+  }
+  await save();
+}
+
+/** Replace the session's messages, saving them if the session is already on disk. */
+export async function replaceMessages(args: Args, session: Session, authMode: string, messages: Message[]): Promise<void> {
+  if (session.updated_at === null) {
+    session.messages = messages;
+    return;
+  }
+  await saveSession(
+    args.sessionsDir, session, sessionModel(args, authMode, session), authMode, messages,
+    sessionEffort(args, session), profileName(args, session),
+  );
+}
+
+export function showSessionId(session: Session): void {
+  ui.eprint(`[session ${session.id}]`);
+}

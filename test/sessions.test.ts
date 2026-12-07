@@ -1,0 +1,382 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+
+import * as cli from "../src/cli.ts";
+import * as profiles from "../src/profiles.ts";
+import * as repl from "../src/repl.ts";
+import * as sessions from "../src/sessions.ts";
+import * as storage from "../src/storage.ts";
+import * as tools from "../src/tools.ts";
+import { capture, fakeChat, invoke, scriptLines, setEnv, tempDir, toolCall, useEnv } from "./helpers.ts";
+
+function setup(t: TestContext) {
+  const root = tempDir(t);
+  useEnv(t, root, { OPENAI_API_KEY: "test" });
+  const directory = path.join(root, "sessions");
+  const profilesDir = path.join(root, "profiles");
+  const run = (...args: string[]) => invoke("--sessions-dir", directory, ...args);
+  return { root, directory, profilesDir, run };
+}
+
+test("the bundled default profile prompt", async (t) => {
+  setup(t);
+  delete process.env.HOLLOW_PROFILES_DIR;
+  const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
+  assert.ok(prompt.startsWith(profiles.FALLBACK_PROMPT + '\n\n[hollow] Profile "default"'));
+  assert.ok(prompt.includes(path.join(profiles.DEFAULT_PROFILES_DIR, "default")));
+  assert.ok(prompt.includes(path.join(profiles.WEB_DIR, "API.md")));
+  assert.ok(prompt.length < 2200, `prompt is ${prompt.length} chars`);
+});
+
+test("a missing default profile is created; others must exist", async (t) => {
+  const { profilesDir } = setup(t);
+  const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
+  assert.ok(prompt.startsWith(profiles.FALLBACK_PROMPT));
+  assert.ok(fs.statSync(path.join(profilesDir, "default", "PROMPT.md")).isFile());
+  await assert.rejects(profiles.loadSystemPrompt(cli.parseArgs(["--profile", "nope"])), /not found/);
+  await assert.rejects(profiles.loadSystemPrompt(cli.parseArgs(["--profile", "../x"])), /Invalid profile/);
+});
+
+test("profile tools load, and their errors reach the system prompt", async (t) => {
+  const { profilesDir } = setup(t);
+  const toolDir = path.join(profilesDir, "default", "tools");
+  fs.mkdirSync(toolDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(toolDir, "add.ts"),
+    'export const SPEC = { name: "add", description: "Add", parameters: { type: "object" } };\n' +
+      "export function run(args: { a: number; b: number }) {\n" +
+      '  if (args.b === undefined) throw new RangeError("b is missing");\n' +
+      "  return { sum: args.a + args.b };\n}\n",
+  );
+  fs.writeFileSync(path.join(toolDir, "broken.ts"), "export const SPEC = {\n");
+  fs.writeFileSync(path.join(toolDir, "shadow.ts"), 'export const SPEC = { name: "bash" };\nexport function run() { return ""; }\n');
+  fs.writeFileSync(path.join(toolDir, "_helper.ts"), 'throw new Error("ignored");\n');
+  fs.writeFileSync(path.join(toolDir, "types.d.ts"), "export {};\n");
+  const { specs, handlers, errors } = await tools.loadTools(path.join(profilesDir, "default"));
+  assert.deepEqual(specs.map((spec) => spec.function.name), ["bash", "add"]);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /broken\.ts/);
+  assert.match(errors[1], /duplicate/);
+  await capture(async () => {
+    assert.equal(await tools.executeTool("add", '{"a": 1, "b": 2}', { timeout: 5, confirm: false, handlers }), '{"sum":3}');
+    assert.match(await tools.executeTool("add", '{"a": 1}', { timeout: 5, confirm: false, handlers }), /RangeError: b is missing/);
+  });
+  const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
+  assert.match(prompt, /Fix these profile errors/);
+  assert.match(prompt, /broken\.ts/);
+});
+
+test("a tool written mid-turn is available on the next step", async (t) => {
+  const { profilesDir, directory, run } = setup(t);
+  const tool = path.join(profilesDir, "default", "tools", "echo.ts");
+  const source =
+    'export const SPEC = { name: "echo", description: "Echo" };\n' +
+    'export function run(args: { text: string }): string { return "echo:" + args.text; }\n';
+  const write = `mkdir -p ${path.dirname(tool)} && cat > ${tool} <<'EOF'\n${source}EOF`;
+  const seen: string[][] = [];
+  fakeChat(t, (_, options) => {
+    seen.push(options.tools!.map((spec) => spec.function.name));
+    if (seen.length === 1) return { tool_calls: [toolCall("1", write)] };
+    if (seen.length === 2) return { tool_calls: [{ id: "2", type: "function", function: { name: "echo", arguments: '{"text": "hi"}' } }] };
+    return { content: "done" };
+  });
+  const { code, err } = await run("build a tool");
+  assert.equal(code, 0, err);
+  assert.deepEqual(seen, [["bash", "context"], ["bash", "echo", "context"], ["bash", "echo", "context"]]);
+  const saved = storage.loadSession(directory);
+  assert.equal(saved.profile, "default");
+  assert.equal(saved.messages.at(-2)!.content, "echo:hi");
+});
+
+test("an edited tool is reloaded", async (t) => {
+  const { profilesDir } = setup(t);
+  const dir = path.join(profilesDir, "default");
+  fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+  const file = path.join(dir, "tools", "v.ts");
+  fs.writeFileSync(file, 'export const SPEC = { name: "v" };\nexport const run = () => "one";\n');
+  assert.equal(await (await tools.loadTools(dir)).handlers.v({}), "one");
+  fs.writeFileSync(file, 'export const SPEC = { name: "v" };\nexport const run = () => "two!";\n');
+  assert.equal(await (await tools.loadTools(dir)).handlers.v({}), "two!");
+});
+
+test("profile config.json sets model and effort", async (t) => {
+  const { profilesDir, directory, run } = setup(t);
+  const profile = path.join(profilesDir, "coder");
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, "config.json"), '{"model": "coder-model", "effort": "high"}');
+  const calls = fakeChat(t, { content: "ok" });
+  assert.equal((await run("--profile", "coder", "hi")).code, 0);
+  assert.equal(calls.at(-1)!.options.model, "coder-model");
+  assert.equal(calls.at(-1)!.options.effort, "high");
+  assert.equal((await run("-c", "-m", "explicit", "again")).code, 0);
+  assert.equal(calls.at(-1)!.options.model, "explicit");
+  assert.equal(storage.loadSession(directory).profile, "coder");
+  fs.writeFileSync(path.join(profile, "config.json"), "{bad");
+  assert.match(await profiles.loadSystemPrompt(cli.parseArgs(["--profile", "coder"])), /config\.json/);
+});
+
+test("REPL: list, create and switch profiles", async (t) => {
+  const { profilesDir, directory, run } = setup(t);
+  fs.mkdirSync(path.join(profilesDir, "default"), { recursive: true });
+  fs.writeFileSync(path.join(profilesDir, "default", "PROMPT.md"), "general");
+  const calls = fakeChat(t, { content: "ok" });
+  scriptLines(t, ["/profile new research", "/profile", "/profile default", "/profile missing", "/profile research", "hi", "/quit"]);
+  const { code, out, err } = await run();
+  assert.equal(code, 0, err);
+  assert.match(err, /\[created profile research from default\]/);
+  assert.match(out, /\* research/);
+  assert.match(err, /not found/);
+  assert.equal(fs.readFileSync(path.join(profilesDir, "research", "PROMPT.md"), "utf8"), "general");
+  assert.match(calls.at(-1)!.messages[0].content!, /Profile "research"/);
+  assert.equal(storage.loadSession(directory).profile, "research");
+});
+
+test("prompt file and direct override precedence", async (t) => {
+  const { root } = setup(t);
+  const envFile = path.join(root, "env.md");
+  fs.writeFileSync(envFile, "environment file\n");
+  const flagFile = path.join(root, "flag.md");
+  fs.writeFileSync(flagFile, "flag file\n");
+  setEnv(t, { HOLLOW_PROMPT_FILE: envFile });
+  assert.ok((await profiles.loadSystemPrompt(cli.parseArgs([]))).startsWith("environment file\n\n[hollow]"));
+  assert.ok((await profiles.loadSystemPrompt(cli.parseArgs(["--prompt-file", flagFile]))).startsWith("flag file\n\n[hollow]"));
+  const missing = ["--prompt-file", path.join(root, "missing.md")];
+  process.env.HOLLOW_SYSTEM_PROMPT = "from environment";
+  assert.equal(await profiles.loadSystemPrompt(cli.parseArgs(missing)), "from environment");
+  assert.equal(await profiles.loadSystemPrompt(cli.parseArgs([...missing, "--system", "direct"])), "direct");
+  assert.equal(await profiles.loadSystemPrompt(cli.parseArgs([...missing, "--system", ""])), "");
+  process.env.HOLLOW_SYSTEM_PROMPT = "";
+  assert.equal(await profiles.loadSystemPrompt(cli.parseArgs(missing)), "");
+});
+
+test("a blank prompt omits the system message", async (t) => {
+  const { run } = setup(t);
+  const calls = fakeChat(t, { content: "answer" });
+  const { code, err } = await run("--system", "", "question");
+  assert.equal(code, 0, err);
+  assert.deepEqual(calls[0].messages[0], { role: "user", content: "question" });
+});
+
+test("save, list, and resume by ID, prefix and latest", async (t) => {
+  const { directory, run } = setup(t);
+  const calls = fakeChat(t, { content: "answer" });
+  let result = await run("-m", "first-model", "첫 질문\n다음 줄");
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.out, "answer\n");
+  const first = storage.loadSession(directory);
+  assert.match(first.id, /^\d{8}-\d{6}-[a-f0-9]{8}$/);
+  assert.equal(result.err.split(first.id).length - 1, 2);
+  assert.equal(first.auth_mode, "api-key");
+  assert.ok(first.created_at <= first.updated_at!);
+  assert.equal(first.messages.length, 3);
+  assert.equal((await run("second thread")).code, 0);
+  const second = storage.loadSession(directory);
+  assert.notEqual(second.id, first.id);
+
+  result = await run("--sessions", "--prompt-file", "missing.md");
+  assert.equal(result.code, 0, result.err);
+  const lines = result.out.split("\n");
+  assert.ok(lines[0].includes(second.id));
+  assert.ok(lines[1].includes(first.id));
+  assert.ok(result.out.includes(first.updated_at!));
+  assert.ok(result.out.includes("3 messages  첫 질문 다음 줄"));
+
+  result = await run("--resume", first.id, "third turn");
+  assert.equal(result.code, 0, result.err);
+  assert.equal(calls.at(-1)!.options.model, "first-model");
+  assert.equal((await run("--resume", first.id.slice(0, -4), "resumed by prefix")).code, 0);
+  for (const flag of ["--continue", "-c"]) assert.equal((await run(flag, "another turn")).code, 0);
+  scriptLines(t, ["/quit"]);
+  result = await run("--resume");
+  assert.equal(result.code, 0, result.err);
+  assert.ok(result.err.includes(first.id));
+  const resumed = storage.loadSession(directory, first.id);
+  assert.equal(resumed.created_at, first.created_at);
+  assert.ok(resumed.updated_at! > first.updated_at!);
+  assert.equal(resumed.messages.length, 11);
+});
+
+test("sessions folder from the environment, ambiguous and unknown prefixes", async (t) => {
+  const { directory } = setup(t);
+  setEnv(t, { HOLLOW_SESSIONS_DIR: directory });
+  fakeChat(t, { content: "answer" });
+  assert.equal((await invoke("first")).code, 0);
+  const id = storage.loadSession(directory).id;
+  const copy = { ...storage.readSession(path.join(directory, `${id}.json`)), id: id.slice(0, -1) + (id.endsWith("0") ? "1" : "0") };
+  storage.writeJson(path.join(directory, `${copy.id}.json`), copy);
+  const ambiguous = await invoke("--resume", id.slice(0, -2));
+  assert.equal(ambiguous.code, 1);
+  assert.match(ambiguous.err, /Ambiguous session prefix/);
+  assert.match((await invoke("--resume", "../unknown")).err, /not found/);
+});
+
+test("resuming replaces the saved system prompt with the current one", async (t) => {
+  const { directory, run } = setup(t);
+  fakeChat(t, { content: "answer" });
+  assert.equal((await run("--system", "previous", "question")).code, 0);
+  assert.equal((await run("-c", "--system", "", "follow-up")).code, 0);
+  assert.deepEqual(storage.loadSession(directory).messages.map((m) => m.role), ["user", "assistant", "user", "assistant"]);
+});
+
+test("REPL: sessions, resume, new, clear and quit", async (t) => {
+  const { directory, run } = setup(t);
+  fakeChat(t, { content: "answer" });
+  assert.equal((await run("original thread")).code, 0);
+  const first = storage.loadSession(directory);
+  scriptLines(t, ["/resume", "/sessions", "/new", "second thread", `/resume ${first.id}`, "/clear", "/quit"]);
+  const { code, out, err } = await run();
+  assert.equal(code, 0, err);
+  assert.match(out, /original thread/);
+  assert.match(err, /\[cleared\]/);
+  assert.ok(err.trimEnd().endsWith(`[session ${first.id}]`));
+  const saved = storage.listSessions(directory);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].id, first.id);
+  assert.deepEqual(saved[0].messages.map((m) => m.role), ["system"]);
+  assert.equal(saved[1].messages[1].content, "second thread");
+});
+
+test("a turn that fails after a tool ran is saved", async (t) => {
+  const { directory, run } = setup(t);
+  fakeChat(t, { content: "answer" });
+  assert.equal((await run("first turn")).code, 0);
+  fakeChat(t, { tool_calls: [toolCall("call_1", "echo 42")] }, new Error("failed"));
+  const { code, err } = await run("-c", "failed follow-up");
+  assert.equal(code, 1);
+  assert.match(err, /progress saved/);
+  const messages = storage.loadSession(directory).messages;
+  assert.deepEqual(messages.slice(-4).map((m) => m.role), ["user", "assistant", "tool", "assistant"]);
+  assert.equal(messages.at(-2)!.content, "42\n\n[exit_code=0]");
+  assert.match(messages.at(-1)!.content!, /turn stopped early: failed/);
+});
+
+test("an incomplete first turn is not saved", async (t) => {
+  const { directory, run } = setup(t);
+  const { code, err } = await run("--max-steps", "0", "question");
+  assert.equal(code, 1);
+  assert.match(err, /max_steps=0/);
+  assert.deepEqual(storage.listSessions(directory), []);
+});
+
+test("a failed save keeps the in-memory and on-disk state", async (t) => {
+  const { directory, run } = setup(t);
+  fakeChat(t, { content: "answer" });
+  assert.equal((await run("first turn")).code, 0);
+  const session = storage.loadSession(directory);
+  const original = storage.loadSession(directory);
+  const args = cli.parseArgs(["--sessions-dir", directory]);
+  t.mock.method(fs, "renameSync", () => {
+    throw new Error("disk error");
+  });
+  await capture(() => assert.rejects(sessions.runSessionTurn(args, session, null, "failed follow-up"), /disk error/));
+  t.mock.restoreAll();
+  assert.deepEqual(session, original);
+  assert.deepEqual(storage.loadSession(directory), original);
+  assert.deepEqual(fs.readdirSync(directory), [`${original.id}.json`]); // no temp or lock file left behind
+});
+
+test("a stale session cannot overwrite a saved turn", async (t) => {
+  const { directory, run } = setup(t);
+  fakeChat(t, { content: "answer" });
+  assert.equal((await run("first turn")).code, 0);
+  const stale = storage.loadSession(directory);
+  assert.equal((await run("-c", "second turn")).code, 0);
+  await assert.rejects(storage.saveSession(directory, stale, stale.model, stale.auth_mode, []), /changed on disk/);
+  assert.equal(storage.loadSession(directory).messages.length, 5);
+});
+
+test("REPL: /model and /effort, and effort persisting across resume", async (t) => {
+  const { directory, run } = setup(t);
+  const seen: [string, string | null | undefined][] = [];
+  fakeChat(t, (_, options) => {
+    seen.push([options.model, options.effort]);
+    return { content: `${options.model}:${options.effort}` };
+  });
+  scriptLines(t, ["/model", "/effort", "/model custom-m1", "/effort high", "first turn", "/effort invalid", "/effort default", "second turn", "/quit"]);
+  let result = await run("--auth", "api-key");
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /model: gpt-4o-mini/);
+  assert.match(result.out, /effort: default/);
+  assert.match(result.err, /\[model: custom-m1\]/);
+  assert.match(result.err, /\[effort: high\]/);
+  assert.match(result.err, /Invalid effort/);
+  assert.match(result.err, /\[effort: default\]/);
+  assert.deepEqual(seen, [["custom-m1", "high"], ["custom-m1", null]]);
+  const saved = storage.loadSession(directory);
+  assert.equal(saved.model, "custom-m1");
+  assert.ok(!("effort" in saved));
+
+  seen.length = 0;
+  result = await run("--auth", "api-key", "--effort", "medium", "third");
+  assert.equal(result.code, 0, result.err);
+  result = await run("--auth", "api-key", "-c", "fourth");
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(seen, [["gpt-4o-mini", "medium"], ["gpt-4o-mini", "medium"]]);
+});
+
+test("effort levels are validated", () => {
+  assert.equal(sessions.normalizeEffort("max"), "max");
+  assert.equal(sessions.normalizeEffort(" Default "), null);
+  assert.throws(() => sessions.normalizeEffort("minimal"), /Invalid effort/);
+  assert.throws(() => sessions.normalizeEffort("ultra"), /Invalid effort/);
+});
+
+// ---- multi-line input -----------------------------------------------------------------------------
+
+function read(lines: string[], pending: boolean[] = []): Promise<string> {
+  const feed = [...lines];
+  const waiting = [...pending];
+  return repl.readMessage(async () => feed.shift()!, async () => waiting.shift() ?? false);
+}
+
+test("multi-line: single line, blocks, continuation, paste", async () => {
+  assert.equal(await read(["hello"]), "hello");
+  assert.equal(await read(['"""', "def f():", "    return 1", '"""']), "def f():\n    return 1");
+  assert.equal(await read(['"""first', 'last"""']), "first\nlast");
+  assert.equal(await read(['"""one line"""']), "one line");
+  assert.equal(await read(["first \\", "second"]), "first \nsecond");
+  assert.equal(await read(["a", "b", "c"], [true, true, false]), "a\nb\nc");
+});
+
+test("multi-line: Ctrl+C in a block cancels the message", async () => {
+  const { Interrupted } = await import("../src/abort.ts");
+  await assert.rejects(
+    repl.readMessage(async (prompt) => {
+      if (prompt === "... ") throw new Interrupted();
+      return '"""';
+    }, async () => false),
+    repl.Cancelled,
+  );
+});
+
+test("REPL sends a block as one turn", async (t) => {
+  const { run } = setup(t);
+  const calls = fakeChat(t, { content: "ok" });
+  scriptLines(t, ['"""', "line 1", "line 2", '"""', "/quit"]);
+  const { code, err } = await run("--system", "");
+  assert.equal(code, 0, err);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].messages.at(-1)!.content, "line 1\nline 2");
+});
+
+test("command line: usage errors and help", async (t) => {
+  setup(t);
+  let result = await invoke("--sessions", "--login");
+  assert.equal(result.code, 2);
+  assert.match(result.err, /not allowed with argument/);
+  result = await invoke("--max-steps", "many");
+  assert.equal(result.code, 2);
+  assert.match(result.err, /invalid int value/);
+  result = await invoke("--auth", "magic");
+  assert.equal(result.code, 2);
+  result = await invoke("--help");
+  assert.equal(result.code, 0);
+  assert.match(result.out, /--profiles-dir/);
+  assert.deepEqual(cli.parseArgs(["--resume", "abc", "go", "on"]).prompt, ["go", "on"]);
+  assert.equal(cli.parseArgs(["--resume", "abc"]).resume, "abc");
+  assert.equal(cli.parseArgs(["--resume", "--confirm"]).resume, "");
+  assert.equal(cli.parseArgs(["--model=x"]).model, "x");
+  assert.deepEqual(cli.parseArgs(["--", "-not-a-flag"]).prompt, ["-not-a-flag"]);
+});

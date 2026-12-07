@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Interrupted } from "../src/abort.ts";
+import * as agent from "../src/agent.ts";
+import * as context from "../src/context.ts";
+import * as llm from "../src/llm.ts";
+import * as oauth from "../src/oauth.ts";
+import { FALLBACK_PROMPT } from "../src/profiles.ts";
+import * as tools from "../src/tools.ts";
+import type { Message } from "../src/types.ts";
+import * as ui from "../src/ui.ts";
+import { capture, chatJson, fakeChat, fakeServer, sse, toolCall } from "./helpers.ts";
+
+const opts = { baseUrl: "http://example.invalid/v1", apiKey: "test", model: "test-model" };
+
+async function* linesOf(text: string): AsyncGenerator<string> {
+  for (const line of text.split("\n")) yield line.replace(/\r$/, "");
+}
+
+test("bash: output, exit code, timeout, truncation", async () => {
+  const out = await tools.runBash("echo hello");
+  assert.match(out, /hello/);
+  assert.match(out, /\[exit_code=0\]/);
+  const slow = await tools.runBash("sleep 2", 1);
+  assert.match(slow, /\[timed out after 1s\]/);
+  assert.match(slow, /\[exit_code=124\]/);
+  const long = await tools.runBash(`printf 'a%.0s' $(seq 1 25000)`);
+  assert.match(long, /\.\.\.\[truncated/);
+  assert.match(long, /\[exit_code=0\]/);
+});
+
+test("bash: kills background children and gives the command an empty stdin", async () => {
+  const start = Date.now();
+  const out = await tools.runBash("sleep 30 & sleep 30", 1);
+  assert.ok(Date.now() - start < 5000);
+  assert.match(out, /\[exit_code=124\]/);
+  assert.match(await tools.runBash('read -r x; echo "got:[$x]"'), /got:\[\]/);
+});
+
+test("bash: stderr is merged in order, and an interrupt stops the command", async () => {
+  assert.equal(await tools.runBash("echo a; echo b >&2; echo c"), "a\nb\nc\n\n[exit_code=0]");
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Interrupted()), 100);
+  const start = Date.now();
+  await assert.rejects(tools.runBash("sleep 30", 60, controller.signal), Interrupted);
+  assert.ok(Date.now() - start < 5000);
+});
+
+test("truncate keeps head and tail", () => {
+  const out = tools.truncate("H" + "a".repeat(30000) + "T");
+  assert.ok(out.startsWith("H") && out.endsWith("T"));
+  assert.match(out, /\.\.\.\[truncated/);
+});
+
+test("initial messages", () => {
+  assert.deepEqual(agent.buildInitialMessages(""), []);
+  assert.deepEqual(agent.buildInitialMessages("hi"), [{ role: "system", content: "hi" }]);
+});
+
+test("agent loop runs the bash tool and answers", async (t) => {
+  const calls = fakeChat(
+    t,
+    { content: null, tool_calls: [toolCall("call_1", "echo 42")] },
+    { content: "The answer is 42." },
+  );
+  const messages = agent.buildInitialMessages(FALLBACK_PROMPT);
+  const { out } = await capture(() => agent.runTurn(messages, "print 42", opts));
+  assert.equal(calls.length, 2);
+  assert.match(out, /The answer is 42\./);
+  assert.equal(messages[2].role, "assistant");
+  assert.equal(messages[3].role, "tool");
+  assert.match(messages[3].content!, /42/);
+  assert.equal(messages[4].content, "The answer is 42.");
+});
+
+test("a front end receives the turn's output instead of the terminal", async (t) => {
+  const events: unknown[][] = [];
+  const recorder: ui.Frontend = {
+    text: (chunk) => void events.push(["text", chunk]),
+    textEnd: () => void events.push(["textEnd"]),
+    message: (content) => void events.push(["message", content]),
+    toolCall: (name, detail) => void events.push(["toolCall", name, detail]),
+    confirm: async () => (events.push(["confirm"]), false),
+    toolResult: (name, result) => void events.push(["toolResult", name, result]),
+    notice: (text) => void events.push(["notice", text]),
+  };
+  fakeChat(t, (messages, options) => {
+    if (messages[messages.length - 1].role === "user") return { content: null, tool_calls: [toolCall("c1")] };
+    options.onText!("do");
+    options.onText!("ne");
+    return { content: "done" };
+  });
+  const messages = agent.buildInitialMessages("sys");
+  const { out, err } = await capture(() =>
+    ui.use(recorder, () => agent.runTurn(messages, "go", { ...opts, confirm: true })),
+  );
+  assert.equal(out + err, "");
+  assert.deepEqual(events, [["toolCall", "bash", "echo hi"], ["confirm"], ["text", "do"], ["text", "ne"], ["textEnd"]]);
+  assert.equal(messages[3].content, "[denied by user]");
+  assert.equal(ui.current(), ui.defaultConsole);
+});
+
+test("invalid tool arguments are reported to the model", async () => {
+  assert.match(await tools.executeTool("bash", "{bad json", { timeout: 5, confirm: false }), /\[error\] invalid arguments/);
+  assert.match(await tools.executeTool("bash", "{}", { timeout: 5, confirm: false }), /\[error\] invalid arguments/);
+  assert.equal(await tools.executeTool("nope", "{}", { timeout: 5, confirm: false }), "[error] unknown tool: nope");
+});
+
+test("an error before the model answered rolls the turn back", async (t) => {
+  fakeChat(t, new Error("boom"));
+  const messages = agent.buildInitialMessages("sys");
+  await assert.rejects(agent.runTurn(messages, "hello", opts), /boom/);
+  assert.equal(messages.length, 1);
+});
+
+test("streamed text is printed once", async (t) => {
+  fakeChat(t, (_, options) => {
+    options.onText!("streamed");
+    return { content: "streamed" };
+  });
+  const { out } = await capture(() => agent.runTurn([], "hi", opts));
+  assert.equal(out, "streamed\n");
+});
+
+test("an interrupt keeps progress and answers pending tool calls", async (t) => {
+  fakeChat(t, { tool_calls: [toolCall("a", "true"), toolCall("b", "sleep 30")] });
+  const messages: Message[] = [{ role: "system", content: "s" }];
+  const controller = new AbortController();
+  const recorder = { ...ui.defaultConsole, toolCall: (_: string, detail: string) => {
+    if (detail === "sleep 30") setTimeout(() => controller.abort(new Interrupted()), 50);
+  }, toolResult: () => {}, text: () => {}, textEnd: () => {}, message: () => {}, notice: () => {} } as unknown as ui.Frontend;
+  await assert.rejects(
+    ui.use(recorder, () => agent.runTurn(messages, "go", { ...opts, signal: controller.signal })),
+    Interrupted,
+  );
+  assert.deepEqual(messages.map((m) => m.role), ["system", "user", "assistant", "tool", "tool", "assistant"]);
+  assert.deepEqual(messages[4], { role: "tool", tool_call_id: "b", content: agent.INTERRUPTED_OUTPUT });
+  assert.match(messages[5].content!, /interrupted by the user/);
+});
+
+test("the step limit stops a turn and keeps its progress", async (t) => {
+  fakeChat(t, { tool_calls: [toolCall("a", "true")] });
+  const messages: Message[] = [];
+  await capture(() => assert.rejects(agent.runTurn(messages, "go", { ...opts, maxSteps: 2 }), /max_steps=2/));
+  assert.equal(messages.at(-1)!.content, "[hollow: turn stopped early: stopped after max_steps=2]");
+});
+
+// ---- HTTP clients ---------------------------------------------------------------------------------
+
+test("chat request: URL, auth header, payload, no reasoning items", async (t) => {
+  const server = await fakeServer(t, { body: chatJson("hello") });
+  const messages = [{ role: "assistant", content: "answer", reasoning_items: [{ type: "reasoning" }] }];
+  const reply = await llm.callLlm(messages, {
+    baseUrl: server.url + "/v1/", apiKey: "api-token", model: "chat-model", effort: "high",
+    tools: [...tools.TOOLS, context.SPEC],
+  });
+  assert.equal(reply.content, "hello");
+  const [request] = server.requests;
+  assert.equal(request.url, "/v1/chat/completions");
+  assert.equal(request.headers.authorization, "Bearer api-token");
+  assert.deepEqual(JSON.parse(request.body), {
+    model: "chat-model",
+    messages: [{ role: "assistant", content: "answer" }],
+    tools: [...tools.TOOLS, context.SPEC],
+    reasoning_effort: "high",
+  });
+});
+
+test("transient HTTP errors are retried, client errors are not", async (t) => {
+  const server = await fakeServer(t, { status: 503, body: "busy", headers: { "Retry-After": "0" } }, { body: chatJson("ok") });
+  const { value, err } = await capture(() => llm.callLlm([], { baseUrl: server.url, apiKey: "", model: "m" }));
+  assert.equal(value.content, "ok");
+  assert.equal(server.requests.length, 2);
+  assert.match(err, /retrying in 0s: HTTP 503/);
+
+  const bad = await fakeServer(t, { status: 400, body: "bad request" });
+  await assert.rejects(llm.callLlm([], { baseUrl: bad.url, apiKey: "", model: "m" }), /HTTP 400: bad request/);
+  assert.equal(bad.requests.length, 1);
+});
+
+test("chat stream: text and tool call deltas", async () => {
+  const chunks = [
+    { choices: [{ delta: { content: "Hel" } }] },
+    { choices: [{ delta: { content: "lo" } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "bash", arguments: '{"comm' } }] } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'and":"ls"}' } }] } }] },
+  ];
+  const stream = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
+  const shown: string[] = [];
+  const message = await llm.readChatResponse(linesOf(stream), (text) => shown.push(text));
+  assert.deepEqual(shown, ["Hel", "lo"]);
+  assert.equal(message.content, "Hello");
+  assert.deepEqual(message.tool_calls, [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }]);
+});
+
+test("responses stream: text callback, usage, multi-line events, early end", async () => {
+  const shown: string[] = [];
+  const message = await oauth.parseResponsesStream(
+    linesOf(sse(
+      { type: "response.output_text.delta", delta: "a" },
+      { type: "response.output_text.delta", delta: "b" },
+      { type: "response.completed", response: { usage: { input_tokens: 1234 } } },
+    )),
+    (text) => shown.push(text),
+  );
+  assert.deepEqual(shown, ["a", "b"]);
+  assert.deepEqual(message.usage, { input_tokens: 1234 });
+
+  const multiline =
+    ': heartbeat\nevent: response.output_text.delta\ndata: {"type": "response.output_text.delta",\ndata: "delta": "hello"}\n\ndata: [DONE]\n\n';
+  assert.deepEqual(await oauth.parseResponsesStream(linesOf(multiline)), { role: "assistant", content: "hello" });
+  await assert.rejects(
+    oauth.parseResponsesStream(linesOf(sse({ type: "response.output_text.delta", delta: "partial" }))),
+    /before completion/,
+  );
+  await assert.rejects(oauth.parseResponsesStream(linesOf(sse({ type: "response.failed" }))), /response\.failed/);
+});
+
+// ---- the context tool -----------------------------------------------------------------------------
+
+function conversation(): Message[] {
+  return [
+    { role: "system", content: "sys" },
+    { role: "user", content: "first task" },
+    { role: "assistant", content: null, tool_calls: [toolCall("a", "cat big")] },
+    { role: "tool", tool_call_id: "a", content: "x".repeat(5000) },
+    { role: "assistant", content: "first done" },
+    { role: "user", content: "second task" },
+    { role: "assistant", content: null, tool_calls: [toolCall("ctx")] }, // current step
+  ];
+}
+
+test("context: list and show", () => {
+  const messages = conversation();
+  const listing = context.apply(messages, { action: "list" });
+  assert.match(listing, /7 messages/);
+  assert.match(listing, /5,000/);
+  assert.match(context.apply(messages, { action: "show", index: 1 }), /"content": "first task"/);
+});
+
+test("context: set shrinks a tool output", () => {
+  const messages = conversation();
+  assert.match(context.apply(messages, { action: "set", index: 3, content: "big file: 5000 x's" }), /5,000 ->/);
+  assert.deepEqual(messages[3], { role: "tool", tool_call_id: "a", content: "big file: 5000 x's" });
+});
+
+test("context: replace folds a range into a note, or removes it", () => {
+  const messages = conversation();
+  context.apply(messages, { action: "replace", start: 1, end: 4, content: "Did the first task." });
+  assert.deepEqual(messages.map((m) => m.role), ["system", "user", "user", "assistant"]);
+  assert.ok(messages[1].content!.startsWith(context.NOTE_PREFIX));
+  context.apply(messages, { action: "replace", start: 1, end: 1 });
+  assert.equal(messages[1].content, "second task");
+});
+
+test("context: rejects unsafe edits", () => {
+  const handler = context.makeHandler(conversation());
+  assert.match(handler({ action: "replace", start: 2, end: 2 }), /splits a tool call/);
+  assert.match(handler({ action: "set", index: 0, content: "x" }), /not editable/);
+  assert.match(handler({ action: "set", index: 6, content: "x" }), /not editable/);
+  assert.match(handler({ action: "set", index: 1.5, content: "x" }), /must be an integer/);
+  assert.match(handler({ action: "nope" }), /unknown action/);
+});
+
+test("context: the agent edits its live messages", async (t) => {
+  fakeChat(
+    t,
+    { tool_calls: [toolCall("big", "seq 1 2000")] },
+    { tool_calls: [{ id: "c", type: "function", function: { name: "context", arguments: JSON.stringify({ action: "set", index: 3, content: "numbers 1..2000" }) } }] },
+    { content: "ok" },
+  );
+  const messages: Message[] = [{ role: "system", content: "s" }];
+  await capture(() => agent.runTurn(messages, "go", opts));
+  assert.equal(messages[3].content, "numbers 1..2000");
+  assert.match(messages[5].content!, /set message 3/);
+});
+
+test("context: footer warns when the context is large", () => {
+  const messages = [{ role: "user", content: "x".repeat(400) }];
+  assert.equal(agent.contextFooter(messages, undefined, 1000), "");
+  assert.match(agent.contextFooter(messages, undefined, 50), /~100 tokens/);
+  assert.match(agent.contextFooter(messages, 5000, 1000), /~5,000 tokens/);
+  assert.equal(agent.contextFooter(messages, 5000, 0), "");
+});
