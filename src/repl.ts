@@ -9,10 +9,11 @@ import { buildInitialMessages } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
 import {
   activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
-  runSessionTurn, sessionEffort, sessionModel, showSessionId, undoProfile,
+  sessionEffort, sessionModel, showSessionId, undoProfile,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
+import { participants, room, runRoomTurn } from "./room.ts";
 import * as ui from "./ui.ts";
 
 export const BLOCK = '"""';
@@ -188,6 +189,7 @@ export class Repl {
       "/new": () => this.switchSession(null),
       "/clear": () => this.clear(),
       "/context": () => ui.print(context.describe(this.session.messages)),
+      "/agents": () => this.agents(),
       "/diff": () => ui.print(profileDiffText(this.args, this.session)),
       "/undo": async () => ui.eprint(`[${await undoProfile(this.args, this.session)}]`),
     };
@@ -199,7 +201,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /context  /diff  /undo  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
@@ -218,7 +220,7 @@ export class Repl {
     const argument = space < 0 ? "" : input.slice(space + 1).trim();
     const handler = Object.hasOwn(this.commands, command) ? this.commands[command] : null;
     if (handler) await handler(argument);
-    else await runSessionTurn(this.args, this.session, this.credentials, input, signal);
+    else await runRoomTurn(this.args, this.session, this.credentials, input, signal);
     return true;
   }
 
@@ -325,6 +327,16 @@ export class Repl {
       throw error;
     }
     ui.eprint(`[profile: ${name}]`);
+  }
+
+  /** Who is in the group chat, and who answers a message without @mentions. */
+  agents(): void {
+    const last = room(this.session).last;
+    for (const agent of participants(this.args, this.session)) {
+      const state = agent.available ? (agent.name === last ? "answers by default" : "available") : `not found: ${agent.command}`;
+      ui.print(`  ${agent.name === last ? "*" : " "} @${agent.name.padEnd(8)} ${state}${agent.model ? `  (model ${agent.model})` : ""}`);
+    }
+    ui.print("Mention @name (or @all) to bring agents in; they can hand over to each other with @name.");
   }
 
   async switchSession(resume: string | null): Promise<void> {

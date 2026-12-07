@@ -84,8 +84,8 @@ test("a turn streams events and saves the session", async (t) => {
   assert.match(busy.body.error, /busy/);
   assert.equal((await request("POST", "/api/send", { text: "again" })).status, 409);
   await app.running;
-  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "text", "text_end", "idle"]);
-  assert.match(events[2].result, /hi/);
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "speaker", "tool_call", "tool_result", "text", "text_end", "idle"]);
+  assert.match(events[3].result, /hi/);
   const state = (await request("GET", "/api/state")).body;
   assert.equal(state.busy, false);
   assert.equal(state.session.saved, true);

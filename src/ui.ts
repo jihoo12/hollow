@@ -16,6 +16,7 @@ export interface Frontend {
   confirm(signal?: AbortSignal): Promise<boolean>; // may the tool call just shown run?
   toolResult(name: string, result: string): void;
   notice(text: string): void; // a status line from the harness
+  speaker?(name: string, first: boolean): void; // group chat: this agent speaks next (first: it answers the user)
 }
 
 /** Where printing goes. Tests swap these to capture output. */
@@ -91,6 +92,10 @@ export class Console implements Frontend {
   notice(text: string): void {
     eprint(`[${text}]`);
   }
+
+  speaker(name: string, first: boolean): void {
+    if (name !== "hollow" || !first) eprint(`\n── ${name} ──`);
+  }
 }
 
 /** --json: every event as one JSON object per line on stdout, for scripts. */
@@ -125,6 +130,10 @@ export class JsonLines implements Frontend {
 
   notice(text: string): void {
     this.emit("notice", { text });
+  }
+
+  speaker(name: string): void {
+    this.emit("speaker", { name });
   }
 }
 

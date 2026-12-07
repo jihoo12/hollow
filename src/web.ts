@@ -20,9 +20,10 @@ import {
 } from "./profiles.ts";
 import {
   activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
-  runSessionTurn, sessionEffort, sessionModel, undoProfile,
+  sessionEffort, sessionModel, undoProfile,
 } from "./sessions.ts";
 import * as checkpoints from "./checkpoints.ts";
+import { participants, room, runRoomTurn } from "./room.ts";
 import { listSessions } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -202,6 +203,10 @@ export class WebFrontend implements ui.Frontend {
   notice(text: string): void {
     this.hub.emit("notice", { text });
   }
+
+  speaker(name: string): void {
+    this.hub.emit("speaker", { name });
+  }
 }
 
 export function sessionSummary(session: Session): Record<string, unknown> {
@@ -216,7 +221,7 @@ export function sessionSummary(session: Session): Record<string, unknown> {
 /** What the page shows of a stored message: no opaque reasoning items, plus its index in the session. */
 export function visibleMessage(message: Message, index?: number): Record<string, unknown> {
   const shown: Record<string, unknown> = {};
-  for (const key of ["role", "content", "tool_calls", "tool_call_id"]) {
+  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity"]) {
     if (key in message) shown[key] = message[key];
   }
   if (index !== undefined) shown.index = index;
@@ -332,6 +337,8 @@ export class WebApp {
       sessions: listSessions(args.sessionsDir).map(sessionSummary),
       busy: this.busy,
       pending_confirm: this.hub.confirmId,
+      participants: participants(args, session),
+      default_agent: room(session).last,
     };
   }
 
@@ -388,7 +395,7 @@ export class WebApp {
     this.hub.startTurn(text, from);
     try {
       await ui.use(new WebFrontend(this.hub), () =>
-        runSessionTurn(this.args, this.session, this.credentials, text, signal, {
+        runRoomTurn(this.args, this.session, this.credentials, text, signal, {
           from: from ?? undefined,
           onProfileChange: (files) => this.hub.emit("profile_changed", { files }),
         }),

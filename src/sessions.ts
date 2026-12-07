@@ -91,7 +91,7 @@ export interface TurnHooks {
 }
 
 /** Save the profile before a turn, so its changes can be shown and undone. Failures only warn. */
-function checkpointProfile(args: Args, session: Session, label: string): { dir: string; snapshot: checkpoints.Snapshot } | null {
+export function checkpointProfile(args: Args, session: Session, label: string): { dir: string; snapshot: checkpoints.Snapshot } | null {
   try {
     const dir = profileDir(args, session);
     const name = profileName(args, session);
@@ -102,7 +102,7 @@ function checkpointProfile(args: Args, session: Session, label: string): { dir: 
   }
 }
 
-function reportProfileChanges(saved: ReturnType<typeof checkpointProfile>, hooks: TurnHooks): void {
+export function reportProfileChanges(saved: ReturnType<typeof checkpointProfile>, hooks: TurnHooks): void {
   if (!saved) return;
   const changes = checkpoints.changesSince(saved.snapshot, saved.dir);
   if (!changes.length) return;
@@ -115,7 +115,7 @@ export async function runSessionTurn(
   args: Args,
   session: Session,
   credentials: oauth.Credentials | null,
-  userInput: string,
+  userInput: string | null,
   signal?: AbortSignal,
   hooks: TurnHooks = {},
 ): Promise<void> {
@@ -127,7 +127,8 @@ export async function runSessionTurn(
   const messages: Message[] = [...base];
   const profile = profileName(args, session);
   const save = () => saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile);
-  const saved = checkpointProfile(args, session, `before: ${userInput.split(/\s+/).join(" ").slice(0, 60)}`);
+  const label = userInput ?? String([...messages].reverse().find((message) => message.content)?.content ?? "");
+  const saved = checkpointProfile(args, session, `before: ${label.split(/\s+/).join(" ").slice(0, 60)}`);
   try {
     await agent.runTurn(messages, userInput, {
       baseUrl: args.baseUrl || llm.DEFAULT_BASE_URL,
@@ -173,6 +174,7 @@ export async function undoProfile(args: Args, session: Session): Promise<string>
 
 /** Replace the session's messages, saving them if the session is already on disk. */
 export async function replaceMessages(args: Args, session: Session, authMode: string, messages: Message[]): Promise<void> {
+  delete session.room; // the other agents' conversations no longer match
   if (session.updated_at === null) {
     session.messages = messages;
     return;
