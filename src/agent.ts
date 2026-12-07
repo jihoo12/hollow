@@ -49,6 +49,69 @@ export function contextFooter(messages: Message[], inputTokens: number | undefin
   );
 }
 
+export const TASK_SPEC: ToolSpec = {
+  type: "function",
+  function: {
+    name: "task",
+    description:
+      "Hand a self-contained job to a sub-agent that starts with a fresh, empty context. It has your tools " +
+      "(except task) and works in the same folder; only its final report comes back, so its searching and reading " +
+      "don't fill your context. It sees nothing of this conversation: describe the job completely (goal, where to " +
+      "look, what to report). Good for broad searches, answering a question about a codebase, or a well-specified change.",
+    parameters: {
+      type: "object",
+      properties: { prompt: { type: "string", description: "The complete job description." } },
+      required: ["prompt"],
+    },
+  },
+};
+
+export const SUBAGENT_NOTE =
+  "\n\n[hollow] You are a sub-agent doing one job for another agent. Your final message is all it will see: " +
+  "make it a complete, concise report (what you found or did, with file paths and evidence). You cannot ask it questions.";
+
+/** Counts a turn adds up as it runs (shared with its sub-agents). */
+export interface TurnStats {
+  steps: number;
+  toolCalls: number;
+  inputTokens: number;
+}
+
+export function newStats(): TurnStats {
+  return { steps: 0, toolCalls: 0, inputTokens: 0 };
+}
+
+/** A sub-agent's output: its tool calls are shown (marked as the task's), its own text is not. */
+export class TaskFrontend implements ui.Frontend {
+  parent: ui.Frontend;
+
+  constructor(parent: ui.Frontend) {
+    this.parent = parent;
+  }
+
+  text(): void {}
+  textEnd(): void {}
+  message(): void {}
+  toolCall(name: string, detail: string): void {
+    this.parent.toolCall(`task › ${name}`, detail);
+  }
+  confirm(signal?: AbortSignal): Promise<boolean> {
+    return this.parent.confirm(signal);
+  }
+  toolResult(name: string, result: string): void {
+    this.parent.toolResult(`task › ${name}`, result);
+  }
+  notice(text: string): void {
+    this.parent.notice(`task: ${text}`);
+  }
+}
+
+/** The text a finished sub-agent leaves: its last words, or what it said before it was stopped. */
+function taskReport(messages: Message[], from: number): string {
+  const said = messages.slice(from).filter((message) => message.role === "assistant" && message.content);
+  return said.length ? String(said[said.length - 1].content) : "";
+}
+
 export interface TurnOptions {
   baseUrl: string;
   apiKey: string;
@@ -63,6 +126,31 @@ export interface TurnOptions {
   signal?: AbortSignal;
   /** Where bash commands and tools run (default: the process's working folder). */
   cwd?: string;
+  /** Filled in as the turn runs. */
+  stats?: TurnStats;
+  /** 0 for the user's turn, 1 inside a task (which can't start another). */
+  depth?: number;
+}
+
+/** Run a sub-agent for the task tool and return its report. Interrupts propagate; other failures are reported. */
+async function runTask(prompt: string, system: string, options: TurnOptions): Promise<string> {
+  if (!prompt.trim()) return "[error] 'prompt' must describe the job";
+  const messages: Message[] = buildInitialMessages(system ? system + SUBAGENT_NOTE : SUBAGENT_NOTE.trim());
+  const start = messages.length;
+  const parent = options.refresh;
+  const refresh: Refresh | undefined = parent && (async () => {
+    const loaded = await parent();
+    return { ...loaded, system: loaded.system ? loaded.system + SUBAGENT_NOTE : "" };
+  });
+  try {
+    await ui.use(new TaskFrontend(ui.current()), () => runTurn(messages, prompt, { ...options, refresh, depth: 1 }));
+  } catch (error) {
+    if (isInterrupt(error)) throw error;
+    const kept = messages.at(-1)?.content?.startsWith("[hollow: turn stopped early") ? messages.slice(0, -1) : messages;
+    const partial = taskReport(kept, start);
+    return `[task stopped early: ${stopReason(error)}]` + (partial ? `\nIts last words:\n${partial}` : "");
+  }
+  return taskReport(messages, start) || "[the task finished without a report]";
 }
 
 /**
@@ -73,6 +161,8 @@ export interface TurnOptions {
  */
 export async function runTurn(messages: Message[], userInput: string, options: TurnOptions): Promise<void> {
   const { maxSteps = 20, timeout = 30, confirm = false, credentials = null, effort = null, refresh, signal } = options;
+  const depth = options.depth ?? 0;
+  const stats = options.stats;
   const contextWarn = options.contextWarn ?? DEFAULT_CONTEXT_WARN;
   const request = (history: Message[], specs: ToolSpec[], onText: (text: string) => void) =>
     credentials
@@ -98,10 +188,16 @@ export async function runTurn(messages: Message[], userInput: string, options: T
         }
       }
       const stepHandlers: Handlers = { ...handlers, context: context.makeHandler(messages) };
+      const builtins: ToolSpec[] = [context.SPEC];
+      if (depth === 0) {
+        const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
+        stepHandlers.task = (args) => runTask(String(args.prompt ?? ""), system, options);
+        builtins.push(TASK_SPEC);
+      }
       let streamed = false;
       let msg: Message;
       try {
-        msg = await request(messages, [...stepTools, context.SPEC], (text) => {
+        msg = await request(messages, [...stepTools, ...builtins], (text) => {
           streamed = true;
           out.text(text);
         });
@@ -114,6 +210,11 @@ export async function runTurn(messages: Message[], userInput: string, options: T
       if (credentials && msg.reasoning_items?.length) assistant.reasoning_items = msg.reasoning_items;
       messages.push(assistant);
       progressed = true;
+      if (stats) {
+        stats.steps++;
+        stats.toolCalls += toolCalls.length;
+        stats.inputTokens += msg.usage?.input_tokens ?? 0;
+      }
 
       if (msg.content && !streamed) out.message(msg.content);
       if (!toolCalls.length) return;

@@ -12,7 +12,7 @@ import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
 
 export const MAX_OUTPUT_CHARS = 20_000;
-export const RESERVED_NAMES = new Set(["bash", "context"]);
+export const RESERVED_NAMES = new Set(["bash", "context", "task"]);
 export const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const TOOL_FILE = /^[^_.].*(?<!\.d)\.(ts|mts|js|mjs)$/;
 const KILL_GRACE_MS = 5_000;

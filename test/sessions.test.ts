@@ -116,7 +116,7 @@ test("a tool written mid-turn is available on the next step", async (t) => {
   });
   const { code, err } = await run("build a tool");
   assert.equal(code, 0, err);
-  assert.deepEqual(seen, [["bash", "context"], ["bash", "echo", "context"], ["bash", "echo", "context"]]);
+  assert.deepEqual(seen, [["bash", "context", "task"], ["bash", "echo", "context", "task"], ["bash", "echo", "context", "task"]]);
   const saved = storage.loadSession(directory);
   assert.equal(saved.profile, "default");
   assert.equal(saved.messages.at(-2)!.content, "echo:hi");
