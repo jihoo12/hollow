@@ -5,8 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hollow</title>
 <script>
-// apply a saved light/dark choice before the first paint, so the page doesn't flash
-try { const t = localStorage.getItem("hollow-theme"); if (t) document.documentElement.dataset.theme = t; } catch { /* storage off */ }
+// apply saved theme & sidebar state before the first paint, so the page doesn't flash
+try {
+  const t = localStorage.getItem("hollow-theme");
+  if (t) document.documentElement.dataset.theme = t;
+  if (localStorage.getItem("hollow-sidebar") === "closed") document.documentElement.dataset.sidebar = "closed";
+} catch { /* storage off */ }
 </script>
 <style>
 :root {
@@ -48,7 +52,7 @@ try { const t = localStorage.getItem("hollow-theme"); if (t) document.documentEl
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
-body { display: flex; background: var(--bg); color: var(--text); font: 15px/1.65 var(--sans);
+body { display: flex; overflow: hidden; background: var(--bg); color: var(--text); font: 15px/1.65 var(--sans);
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -65,7 +69,10 @@ svg { display: block; flex: none; }
 
 /* sidebar */
 aside { width: 272px; flex: none; display: flex; flex-direction: column; background: var(--panel);
-  border-right: 1px solid var(--border); min-height: 0; }
+  border-right: 1px solid var(--border); min-height: 0;
+  transition: margin-left .22s cubic-bezier(.2, .8, .2, 1), opacity .18s ease; }
+:root[data-sidebar=closed] aside { margin-left: -272px; opacity: 0; pointer-events: none; }
+#scrim { display: none; }
 .brand { padding: 16px 16px 12px; font-weight: 650; font-size: 16px; letter-spacing: -.015em; display: flex; align-items: center; gap: 9px; }
 .brand .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); transition: background .3s, box-shadow .3s; }
 .brand .dot.live { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
@@ -116,9 +123,9 @@ body.safe-mode .brand .safe { display: inline; }
 
 /* main column */
 main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
-header { display: flex; align-items: center; gap: 10px; padding: 9px 14px 9px 20px; border-bottom: 1px solid var(--border);
+header { display: flex; align-items: center; gap: 10px; padding: 9px 14px 9px 12px; border-bottom: 1px solid var(--border);
   min-height: 52px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); }
-#menu { display: none; }
+#menu { display: grid; }
 #title { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   max-width: 36ch; letter-spacing: -.01em; }
 .spacer { flex: 1; }
@@ -426,10 +433,11 @@ footer { padding: 0 20px 14px; }
 #fatal code { font: .9em var(--mono); background: var(--code); border: 1px solid var(--border); padding: .08em .38em; border-radius: 5px; }
 
 @media (max-width: 760px) {
+  :root[data-sidebar=closed] aside { margin-left: 0; opacity: 1; pointer-events: auto; }
   aside { position: fixed; z-index: 28; inset: 0 auto 0 0; transform: translateX(-100%); transition: transform .22s ease;
     box-shadow: 0 0 40px rgba(0, 0, 0, .28); }
   aside.open { transform: none; }
-  #menu { display: grid; }
+  aside.open + #scrim { display: block; position: fixed; inset: 0; z-index: 27; background: color-mix(in srgb, #000 40%, transparent); }
   header { padding-left: 10px; }
   #meter .bar { display: none; }
   #transcript { padding: 18px 14px 40px; }
@@ -464,9 +472,10 @@ footer { padding: 0 20px 14px; }
     <div class="side-meta"><span class="auth-pill" id="auth-chip"></span><span id="ui-badge"></span></div>
   </div>
 </aside>
+<div id="scrim"></div>
 <main>
   <header>
-    <button id="menu" class="icon-btn" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <button id="menu" class="icon-btn" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl/⌘B)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg></button>
     <div id="title"></div>
     <div class="spacer"></div>
     <div id="meter" title="Estimated context size"><div class="bar"><div class="fill"></div></div><span></span></div>
@@ -536,7 +545,7 @@ footer { padding: 0 20px 14px; }
           <button id="send" aria-label="Send" title="Send"></button>
         </div>
       </div>
-      <div class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>⌘K</kbd> model · type <kbd>/</kbd> commands or <kbd>@</kbd> agents</div>
+      <div class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>⌘B</kbd> sidebar · <kbd>⌘K</kbd> model · type <kbd>/</kbd> commands or <kbd>@</kbd> agents</div>
     </div>
   </footer>
 </main>
@@ -1926,6 +1935,7 @@ async function stopTurn() {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     $("#diffview").classList.remove("show");
+    $("#sidebar").classList.remove("open");
     closeWidgetModal();
     closePopovers();
     closeAc();
@@ -1934,14 +1944,46 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     togglePopover(0);
   }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    toggleSidebar();
+  }
 });
+
+// ---- sidebar toggle (desktop collapse + mobile drawer) ------------------------------------------
+const mobileQuery = matchMedia("(max-width: 760px)");
+function syncSidebarButton() {
+  const open = mobileQuery.matches
+    ? $("#sidebar").classList.contains("open")
+    : document.documentElement.dataset.sidebar !== "closed";
+  const btn = $("#menu");
+  btn.setAttribute("aria-expanded", String(open));
+  btn.title = `${open ? "Hide" : "Show"} sidebar (Ctrl/⌘B)`;
+}
+function toggleSidebar() {
+  if (mobileQuery.matches) {
+    $("#sidebar").classList.toggle("open");
+  } else {
+    const closing = document.documentElement.dataset.sidebar !== "closed";
+    if (closing) document.documentElement.dataset.sidebar = "closed";
+    else delete document.documentElement.dataset.sidebar;
+    try {
+      if (closing) localStorage.setItem("hollow-sidebar", "closed");
+      else localStorage.removeItem("hollow-sidebar");
+    } catch { /* storage off */ }
+  }
+  syncSidebarButton();
+}
+mobileQuery.addEventListener("change", syncSidebarButton);
+syncSidebarButton();
 
 // ---- settings and buttons -----------------------------------------------------------------------
 $("#new-session").onclick = () => command("new_session");
 $("#clear").onclick = () => confirm("Clear this session's conversation?") && command("clear");
 $("#confirm").onchange = (e) => command("confirm", e.target.checked ? "1" : "0");
-$("#menu").onclick = () => $("#sidebar").classList.toggle("open");
-$("#sessions").addEventListener("click", () => $("#sidebar").classList.remove("open"));
+$("#menu").onclick = toggleSidebar;
+$("#scrim").onclick = () => { $("#sidebar").classList.remove("open"); syncSidebarButton(); };
+$("#sessions").addEventListener("click", () => { $("#sidebar").classList.remove("open"); syncSidebarButton(); });
 
 if (!token) fatal();
 else {
