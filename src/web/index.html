@@ -500,9 +500,14 @@ function markdown(src) {
 // ---- transcript ---------------------------------------------------------------------------------
 const scroller = $("#scroll");
 const transcript = $("#transcript");
-const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+// Follow new output only while the reader is at the very bottom: scrolling up even a little stops it, so
+// streaming text never pulls the page back down; scrolling back to the bottom starts it again.
+let following = true;
+scroller.addEventListener("scroll", () => {
+  following = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4;
+}, { passive: true });
 function keepBottom(fn) {
-  const stick = nearBottom();
+  const stick = following;
   fn();
   if (stick) scroller.scrollTop = scroller.scrollHeight;
 }
