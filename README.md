@@ -17,6 +17,8 @@ src/
   sessions.ts  # per-session model/effort/profile resolution, running a turn
   agent.ts     # agent loop (call the model → run tools, repeat)
   context.ts   # the context tool the AI uses to edit its own context
+  checkpoints.ts # profile snapshots before each turn, /diff and /undo
+  evals.ts     # --eval: run task files against profiles
   tools.ts     # bash tool, loading and running profile tools
   profiles.ts  # profiles and the system prompt
   llm.ts       # Chat Completions client, streaming, retries
@@ -24,6 +26,7 @@ src/
   storage.ts   # JSON storage for sessions and credentials
   abort.ts     # stopping a turn (Ctrl+C, Stop)
 profiles/      # harness profiles (the part the AI edits itself)
+evals/         # example task files for --eval
 test/
 ```
 
@@ -36,6 +39,8 @@ export OPENAI_API_KEY="sk-..."        # or put it in .env
 hollow                                # interactive REPL
 hollow --web                          # the same in a browser window
 hollow "List the files in the current directory"
+git diff | hollow "Review this change"   # piped input is attached to the prompt
+hollow --json "How many TODOs are there?" | jq -r 'select(.type == "done").answer'
 hollow --base-url http://localhost:11434/v1 -m qwen2.5-coder
 ```
 
@@ -69,15 +74,16 @@ profiles/
   default/
     PROMPT.md        # system prompt
     config.json      # optional: {"model": "...", "effort": "...", "context_warn": 100000}
-    tools/*.ts       # optional: tools the AI writes itself
+    tools/*.ts       # tools: read, write, edit ship with default; the AI adds its own
     ui/              # optional: the AI's own web UI (served by --web instead of the built-in page)
 ```
 
 - The system prompt is the profile's `PROMPT.md` plus a short harness note (the profile's path and how to change it).
 - A tool file exports `SPEC = {name, description, parameters}` and `run(args, ctx)`, which returns a string or a Promise of one. `ctx` is `{signal, cwd, timeout, log}`: `signal` aborts when the user presses Stop or Ctrl+C (the harness stops waiting even if the tool ignores it), and `log(text)` shows progress to the user without sending it to the model. Files are TypeScript with types stripped, so syntax that needs compiling (enums, namespaces) is reported as an error; `.js` and `.mjs` work too. A tool is imported again whenever its file changes, so a tool the AI writes is usable within the same turn. Files starting with `_` are ignored.
+- The bundled `default` profile comes with `read` (line-numbered, with offset/limit), `write` and `edit` (exact text replacement that refuses ambiguous matches) tools, since editing files through heredocs and `sed` goes wrong often. They are ordinary profile tools, so the AI can change them, and a profile created from scratch doesn't have them. A missing `default` profile starts as a copy of the bundled one.
 - If a tool or `config.json` has an error, it is shown in the system prompt so the AI can fix it. The harness keeps running.
 - Model/effort precedence: `-m`/`--effort` > profile `config.json` > environment variables > saved session > defaults.
-- Profiles live in git, so you can review and revert the AI's changes with `git diff`.
+- **Checkpoints:** the profile's files are saved before every turn (in `<profiles>/.snapshots/`, only when something changed). After a turn that changed them, hollow lists what changed, `/diff` shows unified diffs, and `/undo` puts the profile back to the newest saved state that differs from now (repeat it to go further back). Profiles also live in git, so `git diff` works too.
 
 ```bash
 hollow --profile research "..."   # or HOLLOW_PROFILE=research
@@ -86,6 +92,17 @@ hollow --profile research "..."   # or HOLLOW_PROFILE=research
 In the REPL, `/profile` lists profiles, `/profile <name>` switches, and `/profile new <name> [source]` copies the current (or given) profile into a new one and switches to it. Sessions remember their profile. Change the profiles location with `--profiles-dir` or `HOLLOW_PROFILES_DIR`; `default` is created automatically if missing.
 
 `--prompt-file` (`HOLLOW_PROMPT_FILE`) uses another file instead of the profile's `PROMPT.md`, and `--system` (`HOLLOW_SYSTEM_PROMPT`) replaces the whole system prompt, harness note included. `--system ""` omits the system message.
+
+### Measuring profiles (`--eval`)
+
+Whether a change to a profile made it better is a question to measure. `--eval DIR` runs every task file in `DIR` and prints how each profile did:
+
+```bash
+hollow --eval evals                                  # the active profile
+hollow --eval evals --profile default,research --repeat 3
+```
+
+A task file is a Markdown file with a `setup` (optional) and a `check` command, then the prompt (see [`evals/README.md`](evals/README.md)). Each run starts in a fresh temporary folder: `setup` prepares it, the agent works in it, and `check` decides (exit 0 = passed). The summary shows passes, average steps, tool calls, input tokens and seconds per profile, and a task-by-profile table; the full results are saved under `.hollow/evals/`. The exit status is 0 only if every run passed. The system prompt tells the AI about `--eval`, so it can check its own changes.
 
 ### The AI's own UI
 
@@ -106,7 +123,11 @@ The harness never trims or summarizes the conversation on its own. Instead it gi
 - `set`: rewrite one message (e.g. cut a large tool output down to what still matters)
 - `replace`: swap a contiguous range of messages for one summary note, or remove it if no content is given
 
+There is also a `task` tool: the model hands a self-contained job (a broad search, a question about the code, a well-specified change) to a sub-agent that starts with an empty context and has the same tools except `task`. Only the sub-agent's final report comes back into the conversation. Its tool calls are shown marked `task › …`, and `--confirm` and Stop apply to it too.
+
 The system message and the current step's messages are frozen, and a tool call and its output must be kept or removed together, so no edit can produce a history the API would reject. When the context exceeds `--context-warn` (`HOLLOW_CONTEXT_WARN`, or `"context_warn"` in the profile's `config.json`; default 100000 tokens, `0` turns it off), a one-line reminder to prune is appended to tool output. The system prompt is left untouched, so prompt caching keeps working. `/context` in the REPL shows you the same listing.
+
+If a request still fails because the conversation no longer fits the model's context window, the harness doesn't give up: it shows the model only the index of its conversation (as `context list` prints it) and lets it prune with the `context` tool, with every message but the system prompt editable at that point. Then the step is retried. If nothing got smaller, the turn stops with an error.
 
 ## Sessions
 
@@ -119,7 +140,7 @@ hollow --resume 20261206-123000-a1b2       # ID or unique prefix
 hollow -c "Go on"
 ```
 
-In the REPL, `/model [name]` shows or changes the model, `/effort [level]` the reasoning effort, `/profile` manages profiles, `/sessions` lists sessions and `/resume [id]` continues one. `/new` starts a new ID and `/clear` empties the current one's history. `/quit` exits.
+In the REPL, `/model [name]` shows or changes the model, `/effort [level]` the reasoning effort, `/profile` manages profiles, `/diff` and `/undo` review and revert the profile's changes, `/sessions` lists sessions and `/resume [id]` continues one. `/new` starts a new ID and `/clear` empties the current one's history. `/quit` exits.
 
 There are three ways to enter multiple lines in the REPL:
 
@@ -127,9 +148,13 @@ There are three ways to enter multiple lines in the REPL:
 - End a line with `\` to continue on the next line.
 - Pasting several lines sends them as one message (on a terminal).
 
+### Scripting
+
+Input piped into hollow is added to the prompt inside `<stdin>` tags, or is the prompt when none is given (so `cat task.md | hollow` runs one turn instead of reading REPL lines). `--json` prints the turn as one JSON object per line: `turn_start`, `text`, `text_end`, `message`, `tool_call`, `tool_result` and `notice` as in the web UI's events, then `done` with `answer` and `stats` (`steps`, `toolCalls`, `inputTokens`), or `error`. `--json` needs a prompt and can't be combined with `--confirm`.
+
 ## Web UI
 
-`hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, profile/model/effort settings, and a light/dark switch (it follows the system theme until you pick one). **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`) also work in the message box. Enter sends; Shift+Enter adds a line. The AI can replace all of this with its own page: see [The AI's own UI](#the-ais-own-ui).
+`hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, profile/model/effort settings, and a light/dark switch (it follows the system theme until you pick one). **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. Hover over a message you wrote to **edit** it or **run it again**: that message and everything after it are replaced by the new turn. When a turn changes the profile, a card says which files changed; **Changes** in the header opens a diff of them with an **Undo** button. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`, `/diff`, `/undo`) also work in the message box. Enter sends; Shift+Enter adds a line. The AI can replace all of this with its own page: see [The AI's own UI](#the-ais-own-ui).
 
 ```bash
 hollow --web                    # opens http://127.0.0.1:8765/#token=...
