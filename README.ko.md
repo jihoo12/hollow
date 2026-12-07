@@ -74,7 +74,7 @@ profiles/
 ```
 
 - 시스템 프롬프트는 프로필의 `PROMPT.md`에 짧은 하네스 안내(프로필 경로, 고치는 방법)를 덧붙인 것입니다.
-- 도구 파일은 `SPEC = {name, description, parameters}`와 `run(args)`를 export합니다. `run`은 문자열이나 문자열을 돌려주는 Promise를 반환합니다. 파일은 타입만 지우고 실행하는 TypeScript라서, 컴파일이 필요한 문법(enum, namespace)은 오류로 표시됩니다. `.js`, `.mjs`도 됩니다. 파일이 바뀔 때마다 다시 불러오므로 AI가 만든 도구를 같은 턴 안에서 바로 쓸 수 있습니다. `_`로 시작하는 파일은 무시합니다.
+- 도구 파일은 `SPEC = {name, description, parameters}`와 `run(args, ctx)`를 export합니다. `run`은 문자열이나 문자열을 돌려주는 Promise를 반환합니다. `ctx`는 `{signal, cwd, timeout, log}`입니다. Stop이나 Ctrl+C를 누르면 `signal`이 중단되고, 도구가 이를 무시해도 하네스는 기다리지 않고 턴을 멈춥니다. `log(text)`는 사용자에게 진행 상황을 보여 줍니다(모델에게는 가지 않음). 파일은 타입만 지우고 실행하는 TypeScript라서, 컴파일이 필요한 문법(enum, namespace)은 오류로 표시됩니다. `.js`, `.mjs`도 됩니다. 파일이 바뀔 때마다 다시 불러오므로 AI가 만든 도구를 같은 턴 안에서 바로 쓸 수 있습니다. `_`로 시작하는 파일은 무시합니다.
 - 도구나 `config.json`에 오류가 있으면 시스템 프롬프트에 오류가 표시되어 AI가 직접 고칠 수 있습니다. 하네스는 멈추지 않습니다.
 - 모델/추론 강도 우선순위: `-m`/`--effort` > 프로필 `config.json` > 환경 변수 > 저장된 세션 > 기본값.
 - 프로필은 git으로 관리되므로 AI가 바꾼 내용을 `git diff`로 검토하고 되돌릴 수 있습니다.

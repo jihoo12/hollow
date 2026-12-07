@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { Interrupted } from "../src/abort.ts";
 import * as cli from "../src/cli.ts";
 import * as profiles from "../src/profiles.ts";
 import * as repl from "../src/repl.ts";
@@ -96,9 +97,35 @@ test("an edited tool is reloaded", async (t) => {
   fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
   const file = path.join(dir, "tools", "v.ts");
   fs.writeFileSync(file, 'export const SPEC = { name: "v" };\nexport const run = () => "one";\n');
-  assert.equal(await (await tools.loadTools(dir)).handlers.v({}), "one");
+  const ctx = { cwd: dir, timeout: 5, log: () => {} };
+  assert.equal(await (await tools.loadTools(dir)).handlers.v({}, ctx), "one");
   fs.writeFileSync(file, 'export const SPEC = { name: "v" };\nexport const run = () => "two!";\n');
-  assert.equal(await (await tools.loadTools(dir)).handlers.v({}), "two!");
+  assert.equal(await (await tools.loadTools(dir)).handlers.v({}, ctx), "two!");
+});
+
+test("profile tools get a context: cwd, log, and a signal that Stop honours", async (t) => {
+  const { profilesDir, root } = setup(t);
+  const dir = path.join(profilesDir, "default");
+  fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "tools", "where.ts"),
+    'export const SPEC = { name: "where" };\n' +
+      'export function run(_args: unknown, ctx: { cwd: string; log(text: string): void }) { ctx.log("looking"); return ctx.cwd; }\n',
+  );
+  fs.writeFileSync(
+    path.join(dir, "tools", "hang.ts"),
+    'export const SPEC = { name: "hang" };\nexport function run() { return new Promise(() => {}); }\n',
+  );
+  const { handlers } = await tools.loadTools(dir);
+  const { value, err } = await capture(() => tools.executeTool("where", "{}", { timeout: 5, confirm: false, handlers, cwd: root }));
+  assert.equal(value, root);
+  assert.match(err, /where: looking/);
+  assert.match(await tools.runBash("pwd", 5, undefined, root), new RegExp(root));
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Interrupted()), 50);
+  await capture(() =>
+    assert.rejects(tools.executeTool("hang", "{}", { timeout: 5, confirm: false, handlers, signal: controller.signal }), Interrupted),
+  );
 });
 
 test("profile config.json sets model and effort", async (t) => {

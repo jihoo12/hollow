@@ -7,7 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Interrupted, throwIfAborted } from "./abort.ts";
-import type { Handler, Handlers, ToolArgs, ToolSpec } from "./types.ts";
+import type { Handler, Handlers, ToolArgs, ToolContext, ToolSpec } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
 
@@ -65,7 +65,7 @@ function signalCode(signal: NodeJS.Signals | null): number {
  * Run a command in bash with empty stdin and stderr merged into stdout. The command gets its own process
  * group, so a timeout or an interrupt kills whatever it started in the background too.
  */
-export function runBash(command: string, timeout = 30, signal?: AbortSignal): Promise<string> {
+export function runBash(command: string, timeout = 30, signal?: AbortSignal, cwd?: string): Promise<string> {
   throwIfAborted(signal);
   const shell = fs.existsSync("/bin/bash") ? "/bin/bash" : "bash";
   // The outer shell sends stderr into the same pipe as stdout (so the two interleave exactly as written),
@@ -73,6 +73,7 @@ export function runBash(command: string, timeout = 30, signal?: AbortSignal): Pr
   const child = spawn(shell, ["-c", 'exec 2>&1; exec "$0" -c "$1"', shell, command], {
     stdio: ["ignore", "pipe", "ignore"],
     detached: true,
+    cwd,
   });
   const chunks: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -124,6 +125,18 @@ export interface ExecuteOptions {
   confirm: boolean;
   handlers?: Handlers;
   signal?: AbortSignal;
+  cwd?: string;
+}
+
+/** Settle like promise, but reject as soon as signal aborts (a tool that ignores the signal can't hold the turn). */
+export function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Interrupted());
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 export async function executeTool(name: string, rawArgs: string, options: ExecuteOptions): Promise<string> {
@@ -148,11 +161,19 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
   if (options.confirm && !(await out.confirm(options.signal))) return "[denied by user]";
 
   let result: string;
+  const cwd = options.cwd ?? process.cwd();
   if (name === "bash") {
-    result = await runBash(command, options.timeout, options.signal);
+    result = await runBash(command, options.timeout, options.signal, cwd);
   } else {
+    const ctx: ToolContext = {
+      signal: options.signal,
+      cwd,
+      timeout: options.timeout,
+      log: (text) => out.notice(`${name}: ${text}`),
+    };
     try {
-      const value = await handlers[name](args);
+      throwIfAborted(options.signal);
+      const value = await untilAborted(Promise.resolve().then(() => handlers[name](args, ctx)), options.signal);
       result = truncate(typeof value === "string" ? value : (JSON.stringify(value, jsonSafe) ?? "null"));
     } catch (error) {
       if (error instanceof Interrupted) throw error;

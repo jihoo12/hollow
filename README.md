@@ -74,7 +74,7 @@ profiles/
 ```
 
 - The system prompt is the profile's `PROMPT.md` plus a short harness note (the profile's path and how to change it).
-- A tool file exports `SPEC = {name, description, parameters}` and `run(args)`, which returns a string or a Promise of one. Files are TypeScript with types stripped, so syntax that needs compiling (enums, namespaces) is reported as an error; `.js` and `.mjs` work too. A tool is imported again whenever its file changes, so a tool the AI writes is usable within the same turn. Files starting with `_` are ignored.
+- A tool file exports `SPEC = {name, description, parameters}` and `run(args, ctx)`, which returns a string or a Promise of one. `ctx` is `{signal, cwd, timeout, log}`: `signal` aborts when the user presses Stop or Ctrl+C (the harness stops waiting even if the tool ignores it), and `log(text)` shows progress to the user without sending it to the model. Files are TypeScript with types stripped, so syntax that needs compiling (enums, namespaces) is reported as an error; `.js` and `.mjs` work too. A tool is imported again whenever its file changes, so a tool the AI writes is usable within the same turn. Files starting with `_` are ignored.
 - If a tool or `config.json` has an error, it is shown in the system prompt so the AI can fix it. The harness keeps running.
 - Model/effort precedence: `-m`/`--effort` > profile `config.json` > environment variables > saved session > defaults.
 - Profiles live in git, so you can review and revert the AI's changes with `git diff`.

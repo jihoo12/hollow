@@ -23,7 +23,9 @@ export function selfNote(name: string, dir: string, root: string): string {
 You can upgrade your own harness by editing this profile. Changes apply on your next step (config.json: next turn).
 - PROMPT.md: your instructions. config.json: {"model": "...", "effort": "..."}.
 - tools/<name>.ts: a new tool, run by Node.js ${process.versions.node} with types stripped (no enums or namespaces). \
-Export SPEC = {name, description, parameters} (JSON schema) and run(args) returning a string (or a Promise of one).
+Export SPEC = {name, description, parameters} (JSON schema) and run(args, ctx) returning a string (or a Promise of one). \
+ctx = {signal, cwd, timeout, log(text)}: pass ctx.signal to long work so Stop can end it, resolve relative paths \
+against ctx.cwd, and call ctx.log to show progress to the user.
 - ui/: the web UI (hollow --web). If ui/index.html exists, it is served instead of the built-in page \
 (${WEB_DIR}/). To change the UI, start from a copy (cp -r ${WEB_DIR} ${dir}/ui) and edit it: open pages reload \
 when you save. The page's API is in ${WEB_DIR}/API.md. /_safe/ always serves the built-in page, so a broken UI \

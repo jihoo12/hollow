@@ -61,6 +61,8 @@ export interface TurnOptions {
   refresh?: Refresh;
   contextWarn?: number;
   signal?: AbortSignal;
+  /** Where bash commands and tools run (default: the process's working folder). */
+  cwd?: string;
 }
 
 /**
@@ -119,7 +121,7 @@ export async function runTurn(messages: Message[], userInput: string, options: T
       for (const call of toolCalls) {
         const fn = call.function ?? { name: "", arguments: "" };
         const output = await tools.executeTool(fn.name ?? "", fn.arguments ?? "", {
-          timeout, confirm, handlers: stepHandlers, signal,
+          timeout, confirm, handlers: stepHandlers, signal, cwd: options.cwd,
         });
         messages.push({ role: "tool", tool_call_id: call.id, content: output });
       }
