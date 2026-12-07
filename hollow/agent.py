@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, Callable
 
-from . import context, llm, oauth, tools
+from . import context, llm, oauth, tools, ui
 
 Refresh = Callable[[], tuple[str, list[dict[str, Any]], dict[str, tools.Handler]]]
 DEFAULT_CONTEXT_WARN = 100_000
@@ -65,11 +65,12 @@ def run_turn(
     start_len = len(messages)
     step_tools, handlers = tools.TOOLS, {}
     progressed = False
+    out = ui.current()
 
     def show(text: str) -> None:
         nonlocal streamed
         streamed = True
-        print(text, end="", flush=True)
+        out.text(text)
 
     try:
         messages.append({"role": "user", "content": user_input})
@@ -84,7 +85,7 @@ def run_turn(
                 msg = request(messages, tools=[*step_tools, context.SPEC], on_text=show)
             finally:
                 if streamed:
-                    print(flush=True)
+                    out.text_end()
             assistant_msg: dict[str, Any] = {"role": "assistant", "content": msg.get("content")}
             tool_calls = msg.get("tool_calls") or []
             if tool_calls:
@@ -95,7 +96,7 @@ def run_turn(
             progressed = True
 
             if msg.get("content") and not streamed:
-                print(msg["content"])
+                out.message(msg["content"])
 
             if not tool_calls:
                 return

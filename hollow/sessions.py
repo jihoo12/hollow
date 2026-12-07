@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import agent, llm, oauth
+from . import agent, llm, oauth, ui
 from .profiles import apply_system_prompt, make_refresh, profile_config, profile_name
 from .storage import list_sessions, load_session, new_session, save_session
 
@@ -93,7 +93,7 @@ def run_session_turn(
     try:
         agent.run_turn(
             messages,
-        user_input,
+            user_input,
             base_url=args.base_url or llm.DEFAULT_BASE_URL,
             api_key=args.api_key,
             model=model,
@@ -109,7 +109,7 @@ def run_session_turn(
         if messages != session["messages"]:  # the model made progress: keep it
             save_session(args.sessions_dir, session, model, auth_mode, messages, effort=effort, profile=profile)
             reason = "interrupted" if isinstance(error, KeyboardInterrupt) else str(error) or type(error).__name__
-            print(f"[turn stopped ({reason}); progress saved. Say 'continue' to pick up.]", file=sys.stderr)
+            ui.current().notice(f"turn stopped ({reason}); progress saved. Say 'continue' to pick up.")
         raise
     save_session(args.sessions_dir, session, model, auth_mode, messages, effort=effort, profile=profile)
 

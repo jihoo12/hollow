@@ -7,11 +7,12 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import traceback
 import types
 from pathlib import Path
 from typing import Any, Callable
+
+from . import ui
 
 Handler = Callable[[dict], Any]
 
@@ -107,11 +108,10 @@ def execute_tool(
     except (json.JSONDecodeError, KeyError, TypeError) as e:
         return f"[error] invalid arguments: {e}"
 
-    print(f"\n$ {command}" if name == "bash" else f"\n[{name}] {raw_args}", file=sys.stderr)
-    if confirm:
-        ans = input("Run? [y/N] ").strip().lower()
-        if ans not in ("y", "yes"):
-            return "[denied by user]"
+    out = ui.current()
+    out.tool_call(name, command if name == "bash" else raw_args)
+    if confirm and not out.confirm():
+        return "[denied by user]"
 
     if name == "bash":
         result = run_bash(command, timeout=timeout)
@@ -121,7 +121,7 @@ def execute_tool(
             result = truncate(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str))
         except Exception:
             result = "[error] tool raised:\n" + truncate(traceback.format_exc(limit=-3))
-    print(result, file=sys.stderr)
+    out.tool_result(name, result)
     return result
 
 

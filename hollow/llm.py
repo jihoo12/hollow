@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import socket
-import sys
 import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Iterable, Iterator, TypeVar
+
+from . import ui
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
@@ -52,7 +53,7 @@ def with_retries(send: Callable[[], T]) -> T:
                 raise
             if isinstance(error, urllib.error.HTTPError):
                 error.close()
-            print(f"[retrying in {delay:.0f}s: {error}]", file=sys.stderr)
+            ui.current().notice(f"retrying in {delay:.0f}s: {error}")
             time.sleep(delay)
     raise AssertionError("unreachable")
 

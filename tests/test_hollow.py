@@ -11,7 +11,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
-from hollow import agent, cli, context, llm, oauth, profiles, repl, sessions, storage, tools
+from hollow import agent, cli, context, llm, oauth, profiles, repl, sessions, storage, tools, ui
 
 
 def jwt(**claims):
@@ -98,6 +98,39 @@ class TestHollow(unittest.TestCase):
         self.assertEqual(messages[3]["role"], "tool")
         self.assertIn("42", messages[3]["content"])
         self.assertEqual(messages[4]["content"], "The answer is 42.")
+
+    def test_frontend_receives_turn_output_instead_of_terminal(self):
+        class Recorder:
+            def __init__(self):
+                self.events, self.answer = [], False
+
+            def __getattr__(self, name):
+                return lambda *args: self.events.append((name, *args)) or (self.answer if name == "confirm" else None)
+
+        call = {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "echo hi"}'}}
+
+        def reply(messages, tools, on_text, **_):
+            if messages[-1]["role"] == "user":
+                return {"role": "assistant", "content": None, "tool_calls": [call]}
+            on_text("do")
+            on_text("ne")
+            return {"role": "assistant", "content": "done"}
+
+        frontend = Recorder()
+        messages = agent.build_initial_messages("sys")
+        with (
+            patch.object(llm, "call_llm", side_effect=reply),
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+            ui.use(frontend),
+        ):
+            agent.run_turn(messages, "go", base_url="x", api_key="k", model="m", confirm=True)
+        self.assertEqual(stdout.getvalue() + stderr.getvalue(), "")
+        self.assertEqual(frontend.events, [
+            ("tool_call", "bash", "echo hi"), ("confirm",), ("text", "do"), ("text", "ne"), ("text_end",),
+        ])
+        self.assertEqual(messages[3]["content"], "[denied by user]")
+        self.assertIs(ui.current().__class__, ui.Console)
 
     def test_invalid_tool_args_handled_gracefully(self):
         res = tools.execute_tool("bash", "{bad json", timeout=5, confirm=False)
