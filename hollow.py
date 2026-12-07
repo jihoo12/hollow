@@ -6,13 +6,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import traceback
+import types
 import urllib.error
 import urllib.request
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 try:
     import readline  # noqa: F401 - enables UTF-8 line editing & history in input()
@@ -22,7 +26,19 @@ except ImportError:
 import oauth
 from storage import list_sessions, load_session, new_session, save_session
 
-DEFAULT_PROMPT_FILE = Path(__file__).resolve().with_name("PROMPT.md")
+CORE_FILE = Path(__file__).resolve()
+DEFAULT_PROFILES_DIR = CORE_FILE.with_name("profiles")
+DEFAULT_PROFILE = "default"
+FALLBACK_PROMPT = "You are a helpful assistant with a bash tool. Use it when needed."
+PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SELF_NOTE = """\
+[hollow] Profile "{name}" at {path} (core: {core}).
+You can upgrade your own harness by editing this profile. Changes apply on your next step (config.json: next turn).
+- PROMPT.md: your instructions. config.json: {{"model": "...", "effort": "..."}}.
+- tools/<name>.py: a new tool. Define SPEC = {{"name", "description", "parameters"}} (JSON schema) and run(args: dict) -> str.
+Keep a profile general for its purpose. For task-specific setups, make a new profile \
+(cp -r {path} {root}/<name>) and ask the user to switch with /profile <name>. Edit the core only for changes every profile needs."""
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
 EFFORT_LEVELS = ("none", "low", "medium", "high", "xhigh", "max")
@@ -127,24 +143,78 @@ def call_llm(
     return data["choices"][0]["message"]
 
 
-def execute_tool(name: str, raw_args: str, *, timeout: int, confirm: bool) -> str:
-    if name != "bash":
+def truncate(text: str) -> str:
+    if len(text) > MAX_OUTPUT_CHARS:
+        return text[:MAX_OUTPUT_CHARS] + f"\n...[truncated {len(text) - MAX_OUTPUT_CHARS} chars]"
+    return text
+
+
+def execute_tool(
+    name: str,
+    raw_args: str,
+    *,
+    timeout: int,
+    confirm: bool,
+    handlers: dict[str, Callable[[dict], Any]] | None = None,
+) -> str:
+    handlers = handlers or {}
+    if name != "bash" and name not in handlers:
         return f"[error] unknown tool: {name}"
     try:
         args = json.loads(raw_args) if raw_args else {}
-        command = args["command"]
+        if not isinstance(args, dict):
+            raise TypeError("arguments must be a JSON object")
+        command = args["command"] if name == "bash" else None
     except (json.JSONDecodeError, KeyError, TypeError) as e:
         return f"[error] invalid arguments: {e}"
 
-    print(f"\n$ {command}", file=sys.stderr)
+    print(f"\n$ {command}" if name == "bash" else f"\n[{name}] {raw_args}", file=sys.stderr)
     if confirm:
         ans = input("Run? [y/N] ").strip().lower()
         if ans not in ("y", "yes"):
             return "[denied by user]"
 
-    result = run_bash(command, timeout=timeout)
+    if name == "bash":
+        result = run_bash(command, timeout=timeout)
+    else:
+        try:
+            value = handlers[name](args)
+            result = truncate(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str))
+        except Exception:
+            result = "[error] tool raised:\n" + truncate(traceback.format_exc(limit=-3))
     print(result, file=sys.stderr)
     return result
+
+
+def load_tools(profile: Path) -> tuple[list[dict[str, Any]], dict[str, Callable[[dict], Any]], list[str]]:
+    """Load profile tools fresh from tools/*.py so edits apply on the next step."""
+    specs: list[dict[str, Any]] = list(TOOLS)
+    handlers: dict[str, Callable[[dict], Any]] = {}
+    errors: list[str] = []
+    for file in sorted((profile / "tools").glob("*.py")):
+        if file.name.startswith("_"):
+            continue
+        try:
+            module = types.ModuleType(f"hollow_tool_{file.stem}")
+            module.__file__ = str(file)
+            exec(compile(file.read_text(encoding="utf-8"), str(file), "exec"), module.__dict__)
+            spec = dict(module.SPEC)
+            name = spec.get("name")
+            if not isinstance(name, str) or not TOOL_NAME.match(name):
+                raise ValueError(f"invalid tool name {name!r}")
+            if name == "bash" or name in handlers:
+                raise ValueError(f"duplicate tool name {name!r}")
+            if not callable(getattr(module, "run", None)):
+                raise TypeError("missing run(args) function")
+            parameters = spec.get("parameters") or {"type": "object", "properties": {}}
+            specs.append({
+                "type": "function",
+                "function": {"name": name, "description": str(spec.get("description", "")), "parameters": parameters},
+            })
+            handlers[name] = module.run
+        except (Exception, SystemExit) as error:
+            errors.append(f"tools/{file.name}: {type(error).__name__}: {error}")
+    return specs, handlers, errors
 
 
 def run_turn(
@@ -159,17 +229,23 @@ def run_turn(
     confirm: bool = False,
     credentials: oauth.Credentials | None = None,
     effort: str | None = None,
+    refresh: Callable[[], tuple[str, list[dict[str, Any]], dict[str, Callable[[dict], Any]]]] | None = None,
 ) -> None:
     if credentials is None:
-        request = partial(call_llm, base_url=base_url, api_key=api_key, model=model, tools=TOOLS, effort=effort)
+        request = partial(call_llm, base_url=base_url, api_key=api_key, model=model, effort=effort)
     else:
-        request = partial(oauth.call_responses, credentials=credentials, model=model, tools=TOOLS, effort=effort)
+        request = partial(oauth.call_responses, credentials=credentials, model=model, effort=effort)
     start_len = len(messages)
+    tools, handlers = TOOLS, {}
 
     try:
         messages.append({"role": "user", "content": user_input})
         for _ in range(max_steps):
-            msg = request(messages)
+            if refresh is not None:
+                system, tools, handlers = refresh()
+                if system and messages and messages[0]["role"] == "system":
+                    messages[0] = {"role": "system", "content": system}
+            msg = request(messages, tools=tools)
             assistant_msg: dict[str, Any] = {"role": "assistant", "content": msg.get("content")}
             tool_calls = msg.get("tool_calls") or []
             if tool_calls:
@@ -191,6 +267,7 @@ def run_turn(
                     fn.get("arguments", ""),
                     timeout=timeout,
                     confirm=confirm,
+                    handlers=handlers,
                 )
                 messages.append(
                     {
@@ -209,10 +286,93 @@ def build_initial_messages(system_prompt: str) -> list[dict[str, Any]]:
     return [{"role": "system", "content": system_prompt}] if system_prompt.strip() else []
 
 
-def load_system_prompt(args: argparse.Namespace) -> str:
+def profile_name(args: argparse.Namespace, session: dict | None = None) -> str:
+    return args.profile or (session or {}).get("profile") or DEFAULT_PROFILE
+
+
+def profile_dir(args: argparse.Namespace, session: dict | None = None) -> Path:
+    """Return the active profile directory, creating "default" if it is missing."""
+    name = profile_name(args, session)
+    if not PROFILE_NAME.match(name):
+        raise ValueError(f"Invalid profile name {name!r}.")
+    path = (args.profiles_dir / name).resolve()
+    if not path.is_dir():
+        if name != DEFAULT_PROFILE:
+            raise ValueError(f"Profile {name!r} not found. Create it with /profile new {name}.")
+        path.mkdir(parents=True)
+        (path / "PROMPT.md").write_text(FALLBACK_PROMPT + "\n", encoding="utf-8")
+    return path
+
+
+def read_config(profile: Path) -> tuple[dict[str, Any], str | None]:
+    path = profile / "config.json"
+    if not path.is_file():
+        return {}, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return {}, f"config.json: {error}"
+    if not isinstance(data, dict):
+        return {}, "config.json: expected a JSON object"
+    return data, None
+
+
+def profile_config(args: argparse.Namespace, session: dict | None = None) -> dict[str, Any]:
+    name = profile_name(args, session)
+    if not PROFILE_NAME.match(name):
+        return {}
+    return read_config(args.profiles_dir / name)[0]
+
+
+def list_profiles(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    return sorted(p.name for p in directory.iterdir() if p.is_dir() and PROFILE_NAME.match(p.name))
+
+
+def create_profile(directory: Path, name: str, source: Path | None) -> Path:
+    if not PROFILE_NAME.match(name) or name == "new":
+        raise ValueError(f"Invalid profile name {name!r}.")
+    target = directory / name
+    if target.exists():
+        raise ValueError(f"Profile {name!r} already exists.")
+    if source is not None:
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+    else:
+        target.mkdir(parents=True)
+        (target / "PROMPT.md").write_text(FALLBACK_PROMPT + "\n", encoding="utf-8")
+    return target
+
+
+def load_system_prompt(args: argparse.Namespace, session: dict | None = None, errors: list[str] | None = None) -> str:
     if args.system is not None:
         return args.system
-    return args.prompt_file.expanduser().read_text(encoding="utf-8").strip()
+    profile = profile_dir(args, session)
+    prompt_file = args.prompt_file.expanduser() if args.prompt_file else profile / "PROMPT.md"
+    base = prompt_file.read_text(encoding="utf-8").strip() if prompt_file.is_file() or args.prompt_file else ""
+    if errors is None:
+        errors = load_tools(profile)[2]
+        config_error = read_config(profile)[1]
+        errors = errors + [config_error] if config_error else errors
+    note = SELF_NOTE.format(
+        name=profile.name, path=profile, root=args.profiles_dir.resolve(), core=CORE_FILE,
+    )
+    if errors:
+        note += "\nFix these profile errors:\n" + "\n".join(f"- {error}" for error in errors)
+    return f"{base}\n\n{note}".strip()
+
+
+def make_refresh(args: argparse.Namespace, session: dict):
+    profile = profile_dir(args, session)
+
+    def refresh():
+        tools, handlers, errors = load_tools(profile)
+        config_error = read_config(profile)[1]
+        if config_error:
+            errors.append(config_error)
+        return load_system_prompt(args, session, errors), tools, handlers
+
+    return refresh
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -238,7 +398,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Localhost callback port for --login (default: 0 for auto)",
     )
     p.add_argument("--system", default=os.environ.get("HOLLOW_SYSTEM_PROMPT"), help="Override the system prompt")
-    p.add_argument("--prompt-file", type=Path, default=os.environ.get("HOLLOW_PROMPT_FILE") or DEFAULT_PROMPT_FILE)
+    p.add_argument(
+        "--prompt-file", type=Path, default=os.environ.get("HOLLOW_PROMPT_FILE") or None,
+        help="Use this file instead of the profile's PROMPT.md",
+    )
+    p.add_argument("--profile", default=os.environ.get("HOLLOW_PROFILE") or None, help="Harness profile name")
+    p.add_argument(
+        "--profiles-dir", type=Path, default=os.environ.get("HOLLOW_PROFILES_DIR") or DEFAULT_PROFILES_DIR,
+    )
     p.add_argument("--sessions-dir", type=Path, default=os.environ.get("HOLLOW_SESSIONS_DIR") or ".hollow/sessions")
     p.add_argument("--max-steps", type=int, default=20)
     p.add_argument("--timeout", type=int, default=30)
@@ -280,6 +447,12 @@ def normalize_effort(value: str | None) -> str | None:
 def session_effort(args: argparse.Namespace, session: dict | None = None) -> str | None:
     if args.effort is not None:
         return normalize_effort(args.effort)
+    configured = profile_config(args, session).get("effort")
+    if isinstance(configured, str):
+        try:
+            return normalize_effort(configured)
+        except ValueError:
+            pass
     if session and isinstance(session.get("effort"), str):
         return normalize_effort(session["effort"])
     return None
@@ -291,16 +464,52 @@ def session_model(args: argparse.Namespace, auth_mode: str, session: dict | None
     else:
         env_name, default = "OPENAI_MODEL", DEFAULT_MODEL
     saved_model = session["model"] if session and session["auth_mode"] == auth_mode else None
-    return args.model or os.environ.get(env_name) or saved_model or default
+    configured = profile_config(args, session).get("model")
+    configured = configured if isinstance(configured, str) and configured.strip() else None
+    return args.model or configured or os.environ.get(env_name) or saved_model or default
 
 
-def activate_session(args: argparse.Namespace, auth_mode: str, prompt: str, resume: str | None) -> dict:
-    initial = build_initial_messages(prompt)
-    if resume is None:
-        return new_session(session_model(args, auth_mode), auth_mode, initial)
-    session = load_session(args.sessions_dir, resume)
+def apply_system_prompt(args: argparse.Namespace, session: dict) -> None:
+    initial = build_initial_messages(load_system_prompt(args, session))
     session["messages"] = initial + [message for message in session["messages"] if message["role"] != "system"]
+
+
+def activate_session(args: argparse.Namespace, auth_mode: str, resume: str | None) -> dict:
+    if resume is None:
+        session = new_session(session_model(args, auth_mode), auth_mode, [])
+    else:
+        session = load_session(args.sessions_dir, resume)
+    apply_system_prompt(args, session)
     return session
+
+
+def profile_command(args: argparse.Namespace, session: dict, argument: str) -> None:
+    parts = argument.split()
+    current = profile_name(args, session)
+    if not parts:
+        for name in list_profiles(args.profiles_dir) or [current]:
+            print(f"  {'*' if name == current else ' '} {name}")
+        return
+    if parts[0] == "new":
+        if len(parts) not in (2, 3):
+            raise ValueError("Usage: /profile new <name> [source]")
+        source = parts[2] if len(parts) == 3 else current
+        source_dir = profile_dir(argparse.Namespace(profile=source, profiles_dir=args.profiles_dir))
+        create_profile(args.profiles_dir, parts[1], source_dir)
+        print(f"[created profile {parts[1]} from {source}]", file=sys.stderr)
+        name = parts[1]
+    elif len(parts) == 1:
+        name = parts[0]
+    else:
+        raise ValueError("Usage: /profile [name | new <name> [source]]")
+    previous = args.profile
+    args.profile = name
+    try:
+        apply_system_prompt(args, session)
+    except Exception:
+        args.profile = previous
+        raise
+    print(f"[profile: {name}]", file=sys.stderr)
 
 
 def print_sessions(directory: Path) -> None:
@@ -322,6 +531,7 @@ def run_session_turn(
     auth_mode = "oauth" if credentials is not None else "api-key"
     model = session_model(args, auth_mode, session)
     effort = session_effort(args, session)
+    refresh = make_refresh(args, session)
     messages = session["messages"].copy()
     run_turn(
         messages,
@@ -334,8 +544,11 @@ def run_session_turn(
         confirm=args.confirm,
         credentials=credentials,
         effort=effort,
+        refresh=refresh,
     )
-    save_session(args.sessions_dir, session, model, auth_mode, messages, effort=effort)
+    save_session(
+        args.sessions_dir, session, model, auth_mode, messages, effort=effort, profile=profile_name(args, session),
+    )
 
 
 def show_session_id(session: dict) -> None:
@@ -346,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     args = parse_args(argv)
     args.sessions_dir = args.sessions_dir.expanduser()
+    args.profiles_dir = args.profiles_dir.expanduser()
     session = None
     try:
         if args.login:
@@ -367,11 +581,10 @@ def main(argv: list[str] | None = None) -> int:
             print_sessions(args.sessions_dir)
             return 0
 
-        prompt = load_system_prompt(args)
         normalize_effort(args.effort)
         credentials = select_credentials(args)
         auth_mode = "oauth" if credentials is not None else "api-key"
-        session = activate_session(args, auth_mode, prompt, args.resume)
+        session = activate_session(args, auth_mode, args.resume)
         show_session_id(session)
         if args.prompt:
             run_session_turn(args, session, credentials, " ".join(args.prompt))
@@ -385,8 +598,8 @@ def main(argv: list[str] | None = None) -> int:
         model = session_model(args, auth_mode, session)
         effort = session_effort(args, session)
         print(
-            f"hollow ({model}, {auth_mode}, effort={effort or 'default'})  "
-            "/model  /effort  /sessions  /resume [id]  /new  /clear  /quit",
+            f"hollow ({model}, {auth_mode}, effort={effort or 'default'}, profile={profile_name(args, session)})  "
+            "/model  /effort  /profile  /sessions  /resume [id]  /new  /clear  /quit",
             file=sys.stderr,
         )
         while True:
@@ -437,20 +650,25 @@ def main(argv: list[str] | None = None) -> int:
                             except Exception:
                                 pass
                         print(f"effort: {current}  (choices: {', '.join(choices)}, default)")
+                elif command == "/profile":
+                    profile_command(args, session, arguments[0] if arguments else "")
                 elif user_input == "/sessions":
                     print_sessions(args.sessions_dir)
                 elif command == "/resume" or user_input == "/new":
                     resume = arguments[0] if arguments else ""
-                    session = activate_session(args, auth_mode, prompt, resume if command == "/resume" else None)
+                    session = activate_session(args, auth_mode, resume if command == "/resume" else None)
                     show_session_id(session)
                 elif user_input == "/clear":
-                    initial = build_initial_messages(prompt)
+                    initial = build_initial_messages(load_system_prompt(args, session))
                     if session["updated_at"] is None:
                         session["messages"] = initial
                     else:
                         model = session_model(args, auth_mode, session)
                         effort = session_effort(args, session)
-                        save_session(args.sessions_dir, session, model, auth_mode, initial, effort=effort)
+                        save_session(
+                            args.sessions_dir, session, model, auth_mode, initial,
+                            effort=effort, profile=profile_name(args, session),
+                        )
                     print("[cleared]", file=sys.stderr)
                 else:
                     run_session_turn(args, session, credentials, user_input)

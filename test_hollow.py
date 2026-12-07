@@ -76,7 +76,7 @@ class TestHollow(unittest.TestCase):
             },
         ]
 
-        messages = hollow.build_initial_messages(hollow.DEFAULT_PROMPT_FILE.read_text().strip())
+        messages = hollow.build_initial_messages(hollow.FALLBACK_PROMPT)
         stdout = io.StringIO()
         stderr = io.StringIO()
 
@@ -124,17 +124,117 @@ class TestPromptAndSessions(unittest.TestCase):
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.directory = self.root / "sessions"
-        stack.enter_context(patch.dict(os.environ, {"OPENAI_API_KEY": "test"}, clear=True))
+        self.profiles = self.root / "profiles"
+        stack.enter_context(patch.dict(os.environ, {
+            "OPENAI_API_KEY": "test", "HOLLOW_PROFILES_DIR": str(self.profiles),
+        }, clear=True))
         stack.enter_context(patch.object(hollow, "load_dotenv"))
 
     def cli(self, *args):
         return invoke("--sessions-dir", str(self.directory), *args)
 
-    def test_default_prompt_is_relative_to_script(self):
+    def test_bundled_default_profile_prompt(self):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.root)
+        with patch.dict(os.environ, {"HOLLOW_PROFILES_DIR": ""}):
+            prompt = hollow.load_system_prompt(hollow.parse_args([]))
+        self.assertTrue(prompt.startswith(hollow.FALLBACK_PROMPT + "\n\n[hollow] Profile \"default\""))
+        self.assertIn(str(hollow.DEFAULT_PROFILES_DIR / "default"), prompt)
+        self.assertLess(len(prompt), 1200)
+
+    def test_missing_default_profile_is_created(self):
         prompt = hollow.load_system_prompt(hollow.parse_args([]))
-        self.assertEqual(prompt, "You are a helpful assistant with a bash tool. Use it when needed.")
+        self.assertTrue(prompt.startswith(hollow.FALLBACK_PROMPT))
+        self.assertTrue((self.profiles / "default" / "PROMPT.md").is_file())
+        with self.assertRaisesRegex(ValueError, "not found"):
+            hollow.load_system_prompt(hollow.parse_args(["--profile", "nope"]))
+        with self.assertRaisesRegex(ValueError, "Invalid profile"):
+            hollow.load_system_prompt(hollow.parse_args(["--profile", "../x"]))
+
+    def test_profile_tools_load_and_report_errors(self):
+        tools = self.profiles / "default" / "tools"
+        tools.mkdir(parents=True)
+        (tools / "add.py").write_text(
+            'SPEC = {"name": "add", "description": "Add", "parameters": {"type": "object"}}\n'
+            'def run(args):\n    return {"sum": args["a"] + args["b"]}\n'
+        )
+        (tools / "broken.py").write_text("SPEC = {\n")
+        (tools / "shadow.py").write_text('SPEC = {"name": "bash"}\ndef run(args): return ""\n')
+        (tools / "_helper.py").write_text("raise RuntimeError('ignored')\n")
+        specs, handlers, errors = hollow.load_tools(self.profiles / "default")
+        self.assertEqual([spec["function"]["name"] for spec in specs], ["bash", "add"])
+        self.assertEqual(len(errors), 2)
+        self.assertIn("broken.py", errors[0])
+        self.assertIn("duplicate", errors[1])
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                hollow.execute_tool("add", '{"a": 1, "b": 2}', timeout=5, confirm=False, handlers=handlers),
+                '{"sum": 3}',
+            )
+            failed = hollow.execute_tool("add", '{"a": 1}', timeout=5, confirm=False, handlers=handlers)
+        self.assertIn("KeyError", failed)
+        prompt = hollow.load_system_prompt(hollow.parse_args([]))
+        self.assertIn("Fix these profile errors", prompt)
+        self.assertIn("broken.py", prompt)
+
+    def test_tool_written_mid_turn_is_available_next_step(self):
+        tool = self.profiles / "default" / "tools" / "echo.py"
+        write = (
+            f"mkdir -p {tool.parent} && printf '%s\\n' "
+            "'SPEC = {\"name\": \"echo\", \"description\": \"Echo\"}' "
+            "'def run(args): return \"echo:\" + args[\"text\"]' "
+            f"> {tool}"
+        )
+        seen_tools = []
+
+        def fake(messages, *, base_url, api_key, model, tools=None, effort=None):
+            seen_tools.append([spec["function"]["name"] for spec in tools])
+            step = len(seen_tools)
+            if step == 1:
+                return {"tool_calls": [{"id": "1", "function": {"name": "bash", "arguments": json.dumps({"command": write})}}]}
+            if step == 2:
+                return {"tool_calls": [{"id": "2", "function": {"name": "echo", "arguments": '{"text": "hi"}'}}]}
+            return {"content": "done"}
+
+        with patch.object(hollow, "call_llm", side_effect=fake):
+            code, _, stderr = self.cli("build a tool")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(seen_tools, [["bash"], ["bash", "echo"], ["bash", "echo"]])
+        saved = storage.load_session(self.directory)
+        self.assertEqual(saved["profile"], "default")
+        self.assertEqual(saved["messages"][-2]["content"], "echo:hi")
+
+    def test_profile_config_model_and_effort(self):
+        profile = self.profiles / "coder"
+        profile.mkdir(parents=True)
+        (profile / "config.json").write_text('{"model": "coder-model", "effort": "high"}')
+        with patch.object(hollow, "call_llm", return_value={"content": "ok"}) as call:
+            self.assertEqual(self.cli("--profile", "coder", "hi")[0], 0)
+            self.assertEqual(call.call_args.kwargs["model"], "coder-model")
+            self.assertEqual(call.call_args.kwargs["effort"], "high")
+            self.assertEqual(self.cli("-c", "-m", "explicit", "again")[0], 0)
+            self.assertEqual(call.call_args.kwargs["model"], "explicit")
+        self.assertEqual(storage.load_session(self.directory)["profile"], "coder")
+        (profile / "config.json").write_text("{bad")
+        self.assertIn("config.json", hollow.load_system_prompt(hollow.parse_args(["--profile", "coder"])))
+
+    def test_repl_profile_list_new_and_switch(self):
+        (self.profiles / "default").mkdir(parents=True)
+        (self.profiles / "default" / "PROMPT.md").write_text("general")
+        commands = ["/profile new research", "/profile", "/profile default", "/profile missing", "/profile research", "hi", "/quit"]
+        with (
+            patch.object(hollow, "call_llm", return_value={"content": "ok"}) as call,
+            patch("builtins.input", side_effect=commands),
+        ):
+            code, stdout, stderr = self.cli()
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("[created profile research from default]", stderr)
+        self.assertIn("* research", stdout)
+        self.assertIn("not found", stderr)
+        self.assertEqual((self.profiles / "research" / "PROMPT.md").read_text(), "general")
+        system = call.call_args.args[0][0]["content"]
+        self.assertIn('Profile "research"', system)
+        self.assertEqual(storage.load_session(self.directory)["profile"], "research")
 
     def test_prompt_file_and_direct_override_precedence(self):
         env_file = self.root / "env.md"
@@ -142,9 +242,9 @@ class TestPromptAndSessions(unittest.TestCase):
         flag_file = self.root / "flag.md"
         flag_file.write_text("flag file\n", encoding="utf-8")
         with patch.dict(os.environ, {"HOLLOW_PROMPT_FILE": str(env_file)}):
-            self.assertEqual(hollow.load_system_prompt(hollow.parse_args([])), "environment file")
+            self.assertTrue(hollow.load_system_prompt(hollow.parse_args([])).startswith("environment file\n\n[hollow]"))
             args = hollow.parse_args(["--prompt-file", str(flag_file)])
-            self.assertEqual(hollow.load_system_prompt(args), "flag file")
+            self.assertTrue(hollow.load_system_prompt(args).startswith("flag file\n\n[hollow]"))
         missing = ["--prompt-file", str(self.root / "missing.md")]
         with patch.dict(os.environ, {"HOLLOW_SYSTEM_PROMPT": "from environment"}):
             self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing)), "from environment")
@@ -154,10 +254,8 @@ class TestPromptAndSessions(unittest.TestCase):
             self.assertEqual(hollow.load_system_prompt(hollow.parse_args(missing)), "")
 
     def test_blank_prompt_omits_chat_system_message(self):
-        blank = self.root / "blank.md"
-        blank.write_text("\n  \n", encoding="utf-8")
         with patch.object(hollow, "call_llm", return_value={"content": "answer"}) as call:
-            code, _, stderr = self.cli("--prompt-file", str(blank), "question")
+            code, _, stderr = self.cli("--system", "", "question")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(call.call_args.args[0][0], {"role": "user", "content": "question"})
 
@@ -629,7 +727,7 @@ class TestOAuth(unittest.TestCase):
             code, stdout, stderr = invoke("--sessions-dir", str(directory), "--system", "", "find answer")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stdout, "Checking.\nThe answer is 42.\n")
-        run_tool.assert_called_once_with("bash", function["arguments"], timeout=30, confirm=False)
+        run_tool.assert_called_once_with("bash", function["arguments"], timeout=30, confirm=False, handlers={})
         first_request, second_request = (call.args[0] for call in post.call_args_list)
         self.assertEqual(first_request.full_url, oauth.RESPONSES_URL)
         self.assertEqual({key.lower(): value for key, value in first_request.header_items()}, {

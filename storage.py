@@ -81,6 +81,7 @@ def save_session(
     auth_mode: str,
     messages: list[dict],
     effort: str | None = None,
+    profile: str | None = None,
 ) -> None:
     path = directory / f"{session['id']}.json"
     with file_lock(path):
@@ -101,6 +102,8 @@ def save_session(
             updated.pop("effort", None)
         else:
             updated["effort"] = effort
+        if profile is not None:
+            updated["profile"] = profile
         write_json(path, updated)
         session.clear()
         session.update(updated)
