@@ -102,6 +102,13 @@ export interface Args {
   noBrowser: boolean;
   resume: string | null; // null: new session, "": latest, else an ID or prefix
   sessions: boolean;
+  graph: boolean;
+  build: string | null; // null: not building, "": build all stale/pending, else target node ID
+  verify: string | null; // null: not verifying, "": verify all, else target node ID
+  force: boolean;
+  auto: boolean; // autonomous mission mode: Plan -> Execute -> Verify -> Review -> Repair
+  reviewer: "auto" | "hollow" | "claude" | "agy";
+  maxRounds: number;
   eval: string | null; // a folder of task files
   repeat: number;
   concurrency: number;

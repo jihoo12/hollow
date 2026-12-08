@@ -4,12 +4,13 @@ import readline from "node:readline";
 
 import { Interrupted, interrupt, isInterrupt } from "./abort.ts";
 import * as context from "./context.ts";
+import * as graph from "./graph.ts";
 import * as oauth from "./oauth.ts";
 import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
 import {
   activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
-  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
+  runSessionGraphBuild, runSessionMission, runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -189,6 +190,8 @@ export class Repl {
       "/new": () => this.switchSession(null),
       "/clear": () => this.clear(),
       "/context": () => ui.print(context.describe(this.session.messages)),
+      "/graph": (argument, signal) => this.graphCommand(argument, signal),
+      "/auto": (argument, signal) => this.autoCommand(argument, signal),
       "/agents": () => this.agents(),
       "/diff": () => ui.print(profileDiffText(this.args, this.session)),
       "/undo": async () => ui.eprint(`[${await undoProfile(this.args, this.session)}]`),
@@ -201,7 +204,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /continue  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/auto  /model  /effort  /profile  /graph  /continue  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
@@ -353,5 +356,75 @@ export class Repl {
     const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
     await replaceMessages(this.args, this.session, this.authMode, initial);
     ui.eprint("[cleared]");
+  }
+
+  async graphCommand(argument: string, signal?: AbortSignal): Promise<void> {
+    const cwd = process.cwd();
+    const trimmed = argument.trim();
+    if (!trimmed || trimmed === "status") {
+      const g = graph.loadGraph(cwd);
+      if (g) await graph.saveGraph(g, cwd);
+      ui.print(graph.formatGraphStatus(g, cwd));
+      return;
+    }
+    const [sub, ...rest] = trimmed.split(/\s+/);
+    const arg = rest.join(" ").trim();
+    if (sub === "inspect" || sub === "show") {
+      const g = graph.loadGraph(cwd);
+      if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
+      if (!arg) throw new Error("Usage: /graph inspect <node-id>");
+      ui.print(graph.formatNodeDetail(g, arg.toLowerCase(), cwd));
+      return;
+    }
+    if (sub === "verify") {
+      const g = graph.loadGraph(cwd);
+      if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
+      const results = await graph.verifyGraph(g, cwd, { target: arg ? arg.toLowerCase() : null, timeout: this.args.timeout, signal });
+      for (const r of results) ui.print(`${r.passed ? "PASS" : "FAIL"}  ${r.id}`);
+      ui.print(`\n${graph.formatGraphStatus(g, cwd)}`);
+      return;
+    }
+    if (sub === "build" || sub === "node") {
+      let target: string | null = null;
+      let instruction: string | undefined;
+      let force = false;
+      if (sub === "node") {
+        const [nodeId, ...instrParts] = rest;
+        if (!nodeId) throw new Error("Usage: /graph node <node-id> <instruction>");
+        target = nodeId.toLowerCase();
+        instruction = instrParts.join(" ").trim() || undefined;
+        force = Boolean(instruction);
+      } else {
+        const flags = rest.filter((t) => t === "--force");
+        force = flags.length > 0;
+        const pos = rest.filter((t) => t !== "--force");
+        target = pos[0] ? pos[0].toLowerCase() : null;
+        if (pos.length > 1) instruction = pos.slice(1).join(" ").trim();
+      }
+      const report = await runSessionGraphBuild(this.args, this.session, this.credentials, {
+        target,
+        instruction,
+        force,
+        signal,
+        onChange: (_g, event) => {
+          if (!event?.node) return;
+          if (event.kind === "node_cached") ui.eprint(`[graph] ● ${event.node}: cached (0 tokens)`);
+          else if (event.kind === "node_start") ui.eprint(`[graph] ◉ ${event.node}: building...`);
+          else if (event.kind === "node_verify") ui.eprint(`[graph] ◎ ${event.node}: verifying...`);
+          else if (event.kind === "node_escalated") ui.eprint(`[graph] ▲ ${event.node}: escalated ${event.detail ?? ""}`);
+          else if (event.kind === "node_done") ui.eprint(`[graph] ${event.status === "green" ? "●" : "✖"} ${event.node}: ${event.detail ?? event.status}`);
+        },
+      });
+      ui.print(`\n${report.summary}\n\n${graph.formatGraphStatus(graph.loadGraph(cwd), cwd)}`);
+      return;
+    }
+    throw new Error("Usage: /graph [status | inspect <id> | verify [id] | build [id] [--force] | node <id> <instruction>]");
+  }
+
+  async autoCommand(argument: string, signal?: AbortSignal): Promise<void> {
+    const goal = argument.trim();
+    if (!goal) throw new Error("Usage: /auto <goal>");
+    const result = await runSessionMission(this.args, this.session, this.credentials, goal, { signal });
+    ui.print(`\n${result.final_report}`);
   }
 }
