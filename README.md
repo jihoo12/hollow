@@ -118,6 +118,16 @@ hollow --eval evals --profile default,research --repeat 3 --concurrency 4
 
 A task file is a Markdown file with a `setup` (optional) and a `check` command, then the prompt (see [`evals/README.md`](evals/README.md)). Each run starts in a fresh temporary folder: `setup` prepares it, the agent works in it, and `check` decides (exit 0 = passed). Use `--concurrency` (`-j`, `HOLLOW_EVAL_CONCURRENCY`) to run jobs in parallel. The summary shows passes, average steps, tool calls, input tokens, cache hit rate (`cache%`), output tokens and seconds per profile, and a task-by-profile table; full results (including detailed token usage and per-step tool traces) are saved under `.hollow/evals/`. The exit status is 0 only if every run passed. The system prompt tells the AI about `--eval`, so it can check its own changes.
 
+### Evolving profiles against evals (`--evolve`)
+
+```bash
+node src/main.ts --evolve evals/evo-bench --evolve-mode prompt-only --generations 3 --branches 2 --repeat 3
+```
+
+`--evolve` evaluates a baseline profile, generates candidates, and compares their training pass rates, token costs, and prompt sizes. When revisiting the same parent, the proposer gets the last four attempts' hypotheses, rejection reasons, and training scores. Holdout tasks and results are recorded separately and are not part of that feedback ([split rules](evals/README.md#train-and-holdout-for-evolve)).
+
+Runs are saved under `.hollow/evolve/` without replacing the active profile. Review candidate diffs and scores in the web UI's Evolution Lab and promote a candidate explicitly. Start with the prompt-only example: other modes can run generated tool or hook code locally.
+
 ### The AI's own UI
 
 Ask the AI to change the web UI ("add a dark/light switch", "show token use per turn", "make it a split view") and it edits its profile's `ui/` folder:

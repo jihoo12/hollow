@@ -130,6 +130,71 @@ test("evolve math: KV-cache effective cost, Pareto frontier dominance, and anti-
   assert.equal(okReport.flags.length, 0);
 });
 
+test("explicit holdout tasks stay out of train even with a separate holdout suite or no train tasks", () => {
+  const train = evals.parseTask("train", "---\ncheck: true\n---\nTrain prompt");
+  const inline = evals.parseTask("inline", "---\nsplit: holdout\ncheck: true\n---\nInline prompt");
+  const external = evals.parseTask("external", "---\ncheck: true\n---\nExternal prompt");
+
+  assert.deepEqual(evolve.partitionTasks([train, inline], [external]), { train: [train], holdout: [inline, external] });
+  assert.deepEqual(evolve.partitionTasks([inline]), { train: [], holdout: [inline] });
+  assert.throws(() => evolve.partitionTasks([train], [train]), /Duplicate eval task name 'train'/);
+});
+
+test("default mutator learns from prior attempts without seeing holdout traces", async (t) => {
+  const root = tempDir(t);
+  useEnv(t, root, { OPENAI_API_KEY: "test-key" });
+  const profilesDir = path.join(root, "profiles");
+  const profileDir = path.join(profilesDir, "default");
+  const evalDir = path.join(root, "suite");
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.mkdirSync(evalDir);
+  const baseline = "Base prompt.\n";
+  const winner = "Check the expected output explicitly before finishing.\n";
+  fs.writeFileSync(path.join(profileDir, "PROMPT.md"), baseline);
+  const check = "grep -qx READY result.txt";
+  fs.writeFileSync(path.join(evalDir, "train-output.md"), `---\nsplit: train\ncheck: ${check}\n---\nWrite READY to result.txt.`);
+  fs.writeFileSync(path.join(evalDir, "holdout-canary.md"), `---\nsplit: holdout\ncheck: echo MARKER_CHECK_NOT_FOR_MUTATOR; ${check}\n---\nWrite READY to result.txt. MARKER_NOT_FOR_MUTATOR`);
+
+  const prompts: string[] = [];
+  fakeChat(t, (messages) => {
+    const system = String(messages[0]?.content);
+    const last = messages.at(-1);
+    if (system.startsWith("You are an Autopoietic Harness Compiler")) {
+      const prompt = String(last?.content);
+      prompts.push(prompt);
+      let content = baseline;
+      if (prompts.length === 2) content += "Be thorough. ".repeat(30);
+      if (prompts.length === 6 && prompt.includes("No-op mutation") && prompt.includes('"passed":0')) content = winner;
+      return { content: JSON.stringify({
+        operator: "prompt", hypothesis: "Add a useful verification rule", edits: [{ path: "PROMPT.md", action: "write", content }],
+      }) };
+    }
+    const usage = { input_tokens: system.length, output_tokens: 10 };
+    if (last?.role === "user" && system.includes(winner.trim())) {
+      return { content: null, tool_calls: [toolCall("c1", "echo READY > result.txt")], usage };
+    }
+    return { content: "Done.", usage };
+  });
+
+  const args = cli.parseArgs(["--profiles-dir", profilesDir, "--api-key", "test-key", "--model", "fake"]);
+  const archive = await evolve.runEvolution(args, null, {
+    evalDir, evolveRoot: path.join(root, "evolve"), mode: "no-archive", generations: 6, branches: 1,
+  });
+
+  assert.equal(prompts.length, 6);
+  assert.doesNotMatch(prompts[0], /Recent attempts from this parent/);
+  assert.match(prompts[1], /No-op mutation/);
+  assert.match(prompts[5], /"id":"g2".*"passed":0,"total":1/);
+  assert.doesNotMatch(prompts[5], /"id":"g1"/); // Only the latest four attempts fit in the feedback.
+  assert.doesNotMatch(prompts.join("\n"), /holdout-canary|MARKER_(CHECK_)?NOT_FOR_MUTATOR/);
+  assert.match(archive.nodes[0].holdout?.perTask["holdout-canary"].checkOutput ?? "", /MARKER_CHECK_NOT_FOR_MUTATOR/);
+  assert.equal(archive.nodes[6].parentId, "g0");
+  assert.equal(archive.nodes[6].train?.passed, 1);
+  assert.equal(archive.nodes[6].holdout?.passed, 1);
+  assert.equal(archive.bestHoldoutId, "g6");
+  assert.equal(fs.readFileSync(path.join(profileDir, "PROMPT.md"), "utf8"), baseline);
+});
+
 test("closed-loop autopoietic evolution: Prompt-to-Code hook compilation -> Pareto frontier -> Holdout verification -> Compress -> Promote", async (t) => {
   const root = tempDir(t);
   useEnv(t, root, { OPENAI_API_KEY: "test-key" });
@@ -187,7 +252,9 @@ test("closed-loop autopoietic evolution: Prompt-to-Code hook compilation -> Pare
     mode: "full",
     critic: "hollow",
     evolveRoot,
-    proposer: async () => {
+    proposer: async (ctx) => {
+      assert.equal(Object.hasOwn(ctx.parent, "holdout"), false);
+      assert.doesNotMatch(JSON.stringify(ctx), /t2-holdout/);
       propStep++;
       if (propStep === 1) {
         return {

@@ -109,7 +109,7 @@ const OPTIONS: Option[] = [
     flags: ["--evolve"], key: "evolve", kind: "string", exclusive: true,
     help: "Run closed-loop autopoietic harness evolution on this eval folder",
   },
-  { flags: ["--holdout"], key: "holdout", kind: "string", help: "With --evolve, separate holdout eval folder for generalization" },
+  { flags: ["--holdout"], key: "holdout", kind: "string", help: "With --evolve, add holdout tasks from a separate eval folder" },
   { flags: ["--generations"], key: "generations", kind: "int", help: "With --evolve, number of evolution generations (default 3)" },
   { flags: ["--branches"], key: "branches", kind: "int", help: "With --evolve, candidate mutations per generation (default 2)" },
   {

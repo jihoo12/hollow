@@ -118,6 +118,16 @@ hollow --eval evals --profile default,research --repeat 3 --concurrency 4
 
 과제 파일은 마크다운 파일로, 앞부분에 `setup`(선택)과 `check` 명령을 적고 그 뒤에 프롬프트를 씁니다([`evals/README.md`](evals/README.md) 참고). 실행마다 새 임시 폴더에서 시작합니다. `setup`이 폴더를 준비하고, 에이전트가 그 안에서 일하고, `check`가 판정합니다(종료 코드 0이면 통과). `--concurrency`(`-j`, `HOLLOW_EVAL_CONCURRENCY`)로 여러 실행을 병렬로 돌릴 수 있습니다. 요약에는 프로필별 통과 수, 평균 단계·도구 호출·입력 토큰·캐시 적중률(`cache%`)·출력 토큰·시간과 과제×프로필 표가 나오고, 전체 결과(세부 토큰 및 단계별 도구 트레이스 포함)는 `.hollow/evals/`에 저장됩니다. 모든 실행이 통과해야 종료 코드가 0입니다. 시스템 프롬프트가 AI에게 `--eval`을 알려 주므로 AI가 자기 변경을 직접 확인할 수 있습니다.
 
+### 평가를 통한 프로필 개선 (`--evolve`)
+
+```bash
+node src/main.ts --evolve evals/evo-bench --evolve-mode prompt-only --generations 3 --branches 2 --repeat 3
+```
+
+`--evolve`는 기준 프로필을 평가한 뒤 후보를 만들고, 학습 과제의 통과율·토큰 비용·프롬프트 크기로 후보를 비교합니다. 같은 부모에서 다시 후보를 만들 때는 최근 4회의 가설, 탈락 이유, 학습 점수를 다음 제안에 넘깁니다. 홀드아웃 과제와 결과는 제안에 넘기지 않고 별도로 기록합니다([과제 분할 규칙](evals/README.md#train-and-holdout-for-evolve)).
+
+결과는 `.hollow/evolve/`에 저장되며 실행 중 활성 프로필은 바뀌지 않습니다. 웹 UI의 Evolution Lab에서 후보의 변경 사항과 평가를 검토하고, 적용할 후보를 직접 선택할 수 있습니다. 프롬프트만 바꾸는 예제부터 시작하세요. 다른 모드에서는 생성된 도구나 훅 코드가 로컬에서 실행될 수 있습니다.
+
 ### AI가 만드는 UI
 
 웹 UI를 바꿔 달라고 하면("다크/라이트 전환 버튼 달아 줘", "턴마다 토큰 사용량 보여 줘", "화면을 둘로 나눠 줘") AI가 자기 프로필의 `ui/` 폴더를 고칩니다.
