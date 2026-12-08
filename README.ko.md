@@ -32,6 +32,7 @@ src/
   context.ts   # AI와 사용자가 함께 다루는 context / Working Memory(RAM) 도구
   ram.ts       # Live File Slots, Pinned Notes, 0토큰 뮤트/중복제거, 프롬프트 캐시 경계 추적
   checkpoints.ts # 턴마다 프로필 스냅숏, /diff와 /undo
+  feedback.ts  # 암묵적 피드백: 사용자의 다음 행동으로 턴에 라벨 (--feedback, --harvest)
   evals.ts     # --eval: 과제 파일로 프로필 평가
   delegates.ts # hollow의 task 도구가 호출하는 외부 CLI 위임 에이전트(claude·agy)
   tools.ts     # bash 도구, 프로필 도구 로딩/실행
@@ -128,6 +129,32 @@ node src/main.ts --evolve evals/evo-bench --evolve-mode prompt-only --generation
 
 결과는 `.hollow/evolve/`에 저장되며 실행 중 활성 프로필은 바뀌지 않습니다. 웹 UI의 Evolution Lab에서 후보의 변경 사항과 평가를 검토하고, 적용할 후보를 직접 선택할 수 있습니다. 프롬프트만 바꾸는 예제부터 시작하세요. 다른 모드에서는 생성된 도구나 훅 코드가 로컬에서 실행될 수 있습니다.
 
+### 사용자 반응에서 배우기 (`--feedback`, `--harvest`)
+
+`--evolve`의 병목은 eval이고, eval을 손으로 쓰는 일은 느립니다. 그래서 hollow는 사용하는 동안 eval 재료를 모읍니다. 매 턴(REPL, `--web`, 단발 프롬프트)이 끝나면 사용자가 다음에 무엇을 하는지 보고 그 턴에 라벨을 붙입니다. 사용자가 따로 할 일은 없습니다.
+
+| 턴 이후 사용자의 행동 | 신호 | 가중치 |
+|---|---|---|
+| 턴이 방금 쓴 파일을 고치거나 지움 | `edited_after` (사용자의 diff 보관) | −3 |
+| 메시지를 수정해서 다시 실행함 (웹 UI) | `rerun` | −3 |
+| 같은 요청을 말만 바꿔 다시 함 | `rephrased` | −2 |
+| 다음 메시지를 정정으로 시작함 ("아니", "다시", "no", "wrong"…) | `negative_reply` | −2 |
+| Stop / Ctrl+C를 누름 | `interrupted` | −2 |
+| 턴이 바꾼 프로필을 `/undo`로 되돌림 | `profile_undo` | −2 |
+| 턴이 만든 파일을 그대로 커밋함 | `committed` | +3 |
+| 고맙다고 하거나 승인함 | `positive_reply` | +2 |
+| 문제 신호 없이 다음 주제로 넘어감 | `moved_on` | +1 |
+
+라벨은 가장 강한 신호를 따릅니다. `retried`, `corrected`, `interrupted`가 먼저이고, 나머지는 점수로 `rejected`, `neutral`, `accepted` 중 하나가 됩니다. 추적하는 파일은 write/edit 계열 도구가 지정한 경로와, git 저장소라면 턴 동안 상태가 바뀐 파일입니다. 그래서 `bash`로 쓴 파일도 잡힙니다. 각 기록에는 프롬프트, 답변의 끝부분, 도구 호출 기록, 턴이 각 파일에 남긴 내용이 들어 있습니다. 그래서 재실행으로 턴의 메시지가 사라져도 기록만으로 내용을 알 수 있습니다. 기록은 세션 파일(`feedback`)에만 저장되며 로컬에 남습니다.
+
+```bash
+hollow --feedback        # 저장된 세션 전체의 라벨과 eval로 만들 만한 턴
+hollow --harvest 5       # 반응이 나빴던 턴을 최대 5개까지 evals/distilled/ 의 eval로 증류
+hollow --evolve evals/distilled --holdout evals/evo-bench
+```
+
+현재 세션의 턴은 REPL의 `/feedback`이나 웹 API의 `feedback` 명령으로 볼 수 있습니다. `--harvest`가 eval로 만드는 대상은 corrected와 retried 턴, 그리고 점수가 −2 이하인 interrupted와 rejected 턴입니다. 각 턴은 증거와 함께 distiller로 넘어가며, 사용자가 직접 고친 diff는 기대 결과의 정답으로 쓰입니다. 기존 유효성 검사를 그대로 거쳐서, `setup`이 실행되고 손대지 않은 상태에서 `check`가 실패하는 eval만 남깁니다. 한 턴은 eval이 남든 거부되든 한 번만 수확합니다.
+
 ### AI가 만드는 UI
 
 웹 UI를 바꿔 달라고 하면("다크/라이트 전환 버튼 달아 줘", "턴마다 토큰 사용량 보여 줘", "화면을 둘로 나눠 줘") AI가 자기 프로필의 `ui/` 폴더를 고칩니다.
@@ -177,7 +204,7 @@ hollow --resume 20261206-123000-a1b2       # ID 또는 고유한 접두사
 hollow -c "이어서 설명해 줘"
 ```
 
-REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추론 강도 조회/변경, `/profile`로 프로필 관리, `/diff`와 `/undo`로 프로필 변경 검토와 되돌리기, `/sessions`로 세션 목록 보기, `/resume [id]`로 대화 이어가기를 할 수 있습니다. `/new`는 새 ID로 시작하고, `/clear`는 현재 ID의 대화 기록을 비웁니다. `/quit`로 종료합니다.
+REPL에서 `/model [name]`으로 모델 조회/변경, `/effort [level]`로 추론 강도 조회/변경, `/profile`로 프로필 관리, `/diff`와 `/undo`로 프로필 변경 검토와 되돌리기, `/feedback`으로 이 세션의 턴이 어떻게 받아들여졌는지 보기, `/sessions`로 세션 목록 보기, `/resume [id]`로 대화 이어가기를 할 수 있습니다. `/new`는 새 ID로 시작하고, `/clear`는 현재 ID의 대화 기록을 비웁니다. `/quit`로 종료합니다.
 
 REPL에서 여러 줄을 입력하는 방법은 세 가지입니다.
 
@@ -191,7 +218,7 @@ REPL에서 여러 줄을 입력하는 방법은 세 가지입니다.
 
 ## 웹 UI
 
-`hollow --web`은 같은 에이전트를 터미널 대신 브라우저 화면으로 띄웁니다. 답변은 스트리밍되며 마크다운으로 렌더링되고, `bash` 명령은 출력과 종료 상태가 담긴 접이식 블록으로 보입니다. 세션 목록과 프로필/모델/추론 강도 설정, 라이트/다크 전환 버튼(직접 고르기 전까지는 시스템 테마를 따름)도 있습니다. **Stop**은 Ctrl+C처럼 턴을 멈추고(실행 중인 명령은 종료, 진행 상황은 저장), "Ask before running commands"를 켜면 명령마다 **Run**/**Deny**를 누를 때까지 기다립니다. 내가 쓴 메시지에 마우스를 올리면 **수정**하거나 **다시 실행**할 수 있습니다. 그 메시지와 그 뒤의 내용이 새 턴으로 바뀝니다. 턴에서 프로필이 바뀌면 바뀐 파일을 알려 주는 카드가 뜨고, 위쪽의 **Changes**를 누르면 diff와 **Undo** 버튼이 있는 창이 열립니다. 입력창에서도 REPL의 슬래시 명령(`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`, `/diff`, `/undo`)을 쓸 수 있습니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 이 화면 전체를 AI가 자기 화면으로 바꿀 수 있습니다: [AI가 만드는 UI](#ai가-만드는-ui)를 보세요.
+`hollow --web`은 같은 에이전트를 터미널 대신 브라우저 화면으로 띄웁니다. 답변은 스트리밍되며 마크다운으로 렌더링되고, `bash` 명령은 출력과 종료 상태가 담긴 접이식 블록으로 보입니다. 세션 목록과 프로필/모델/추론 강도 설정, 라이트/다크 전환 버튼(직접 고르기 전까지는 시스템 테마를 따름)도 있습니다. **Stop**은 Ctrl+C처럼 턴을 멈추고(실행 중인 명령은 종료, 진행 상황은 저장), "Ask before running commands"를 켜면 명령마다 **Run**/**Deny**를 누를 때까지 기다립니다. 내가 쓴 메시지에 마우스를 올리면 **수정**하거나 **다시 실행**할 수 있습니다. 그 메시지와 그 뒤의 내용이 새 턴으로 바뀝니다. 턴에서 프로필이 바뀌면 바뀐 파일을 알려 주는 카드가 뜨고, 위쪽의 **Changes**를 누르면 diff와 **Undo** 버튼이 있는 창이 열립니다. 입력창에서도 REPL의 슬래시 명령(`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`, `/diff`, `/undo`, `/feedback`)을 쓸 수 있습니다. Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 이 화면 전체를 AI가 자기 화면으로 바꿀 수 있습니다: [AI가 만드는 UI](#ai가-만드는-ui)를 보세요.
 
 ```bash
 hollow --web                    # http://127.0.0.1:8765/#token=... 을 엽니다

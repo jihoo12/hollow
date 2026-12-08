@@ -32,6 +32,7 @@ src/
   context.ts   # shared context / Working Memory (RAM) tool for both user and AI
   ram.ts       # Live File Slots, Pinned Notes, 0-token mute/dedupe, prompt cache frontier
   checkpoints.ts # profile snapshots before each turn, /diff and /undo
+  feedback.ts  # implicit feedback: labels each turn by what the user did next (--feedback, --harvest)
   evals.ts     # --eval: run task files against profiles
   delegates.ts # external CLI delegates (claude, agy) invoked by hollow's task tool
   tools.ts     # bash tool, loading and running profile tools
@@ -128,6 +129,32 @@ node src/main.ts --evolve evals/evo-bench --evolve-mode prompt-only --generation
 
 Runs are saved under `.hollow/evolve/` without replacing the active profile. Review candidate diffs and scores in the web UI's Evolution Lab and promote a candidate explicitly. Start with the prompt-only example: other modes can run generated tool or hook code locally.
 
+### Learning from how turns were received (`--feedback`, `--harvest`)
+
+Evals are the bottleneck of `--evolve`, and writing them by hand is slow. hollow collects them from use instead: after every turn (REPL, `--web` or a one-shot prompt) it watches what you do next and labels the turn, with no extra step from you.
+
+| What you did after the turn | Signal | Weight |
+|---|---|---|
+| changed or deleted a file the turn had just written | `edited_after` (your diff is kept) | −3 |
+| edited the message and ran it again (web UI) | `rerun` | −3 |
+| asked the same thing again in other words | `rephrased` | −2 |
+| opened the next message with a correction ("no", "wrong", "still", "아니", "다시"…) | `negative_reply` | −2 |
+| pressed Stop / Ctrl+C | `interrupted` | −2 |
+| ran `/undo` on the profile changes the turn made | `profile_undo` | −2 |
+| committed the turn's files unchanged | `committed` | +3 |
+| said thanks or approved | `positive_reply` | +2 |
+| moved on with no sign of trouble | `moved_on` | +1 |
+
+The turn's label is the strongest signal: `retried`, `corrected`, `interrupted`, then the score decides between `rejected`, `neutral` and `accepted`. Files are matched by the paths that write/edit tools name, plus, in a git repository, files whose state changed during the turn, so commands run through `bash` count too. Each record keeps the prompt, the end of the reply, the tool trace and what the turn left in each file. It still makes sense after a re-run drops the turn's messages. The records stay in the session file (`feedback`), on your machine.
+
+```bash
+hollow --feedback        # labels across saved sessions, and the turns worth harvesting
+hollow --harvest 5       # distill up to 5 badly received turns into evals/distilled/
+hollow --evolve evals/distilled --holdout evals/evo-bench
+```
+
+`/feedback` (REPL) or the `feedback` command (web API) shows the current session's turns. `--harvest` takes corrected and retried turns, plus interrupted and rejected ones that scored −2 or lower. Each one goes to the distiller with its evidence, and your own correction diff counts as ground truth for the expected result. The usual validity gate keeps an eval only if `setup` runs and `check` fails on the untouched fixture. A turn is harvested once, whether its eval is kept or rejected.
+
 ### The AI's own UI
 
 Ask the AI to change the web UI ("add a dark/light switch", "show token use per turn", "make it a split view") and it edits its profile's `ui/` folder:
@@ -177,7 +204,7 @@ hollow --resume 20261206-123000-a1b2       # ID or unique prefix
 hollow -c "Go on"
 ```
 
-In the REPL, `/model [name]` shows or changes the model, `/effort [level]` the reasoning effort, `/profile` manages profiles, `/diff` and `/undo` review and revert the profile's changes, `/sessions` lists sessions and `/resume [id]` continues one. `/new` starts a new ID and `/clear` empties the current one's history. `/quit` exits.
+In the REPL, `/model [name]` shows or changes the model, `/effort [level]` the reasoning effort, `/profile` manages profiles, `/diff` and `/undo` review and revert the profile's changes, `/feedback` shows how this session's turns were received, `/sessions` lists sessions and `/resume [id]` continues one. `/new` starts a new ID and `/clear` empties the current one's history. `/quit` exits.
 
 There are three ways to enter multiple lines in the REPL:
 
@@ -191,7 +218,7 @@ Input piped into hollow is added to the prompt inside `<stdin>` tags, or is the 
 
 ## Web UI
 
-`hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, profile/model/effort settings, and a light/dark switch (it follows the system theme until you pick one). **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. Replies are rendered with [marked](https://github.com/markedjs/marked) (MIT, saved as `src/web/marked.js`, since the page loads nothing from other origins). Raw HTML in a reply is shown as text and only http(s)/mailto links are kept: a model quoting a file or a web page must not be able to run script in a page that holds the token for running commands. Hover over a message you wrote to **edit** it or **run it again**: that message and everything after it are replaced by the new turn. When a turn changes the profile, a card says which files changed; **Changes** in the header opens a diff of them with an **Undo** button. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`, `/diff`, `/undo`) also work in the message box. Enter sends; Shift+Enter adds a line. The AI can replace all of this with its own page: see [The AI's own UI](#the-ais-own-ui).
+`hollow --web` runs the same agent behind a page in your browser instead of the terminal: streamed answers rendered as Markdown, each `bash` command as a collapsible block with its output and exit status, a session list, profile/model/effort settings, and a light/dark switch (it follows the system theme until you pick one). **Stop** interrupts a turn the way Ctrl+C does (the running command is killed and the progress is saved), and with "Ask before running commands" on, each command waits for **Run** or **Deny**. Replies are rendered with [marked](https://github.com/markedjs/marked) (MIT, saved as `src/web/marked.js`, since the page loads nothing from other origins). Raw HTML in a reply is shown as text and only http(s)/mailto links are kept: a model quoting a file or a web page must not be able to run script in a page that holds the token for running commands. Hover over a message you wrote to **edit** it or **run it again**: that message and everything after it are replaced by the new turn. When a turn changes the profile, a card says which files changed; **Changes** in the header opens a diff of them with an **Undo** button. The REPL's slash commands (`/new`, `/clear`, `/model`, `/effort`, `/profile`, `/resume`, `/diff`, `/undo`, `/feedback`) also work in the message box. Enter sends; Shift+Enter adds a line. The AI can replace all of this with its own page: see [The AI's own UI](#the-ais-own-ui).
 
 ```bash
 hollow --web                    # opens http://127.0.0.1:8765/#token=...

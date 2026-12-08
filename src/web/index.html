@@ -413,7 +413,8 @@ footer { padding: 0 20px 14px; }
 
 #toast { position: fixed; bottom: 112px; left: 50%; transform: translate(-50%, 8px); z-index: 40; background: var(--text); color: var(--bg);
   padding: 9px 16px; border-radius: 10px; font-size: 13.5px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
-  max-width: 80vw; box-shadow: var(--shadow); }
+  max-width: 80vw; box-shadow: var(--shadow); white-space: pre-wrap; }
+#toast.long { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; text-align: left; }
 #toast.show { opacity: .96; transform: translate(-50%, 0); }
 #fatal { display: none; position: fixed; inset: 0; z-index: 50; background: var(--bg); align-items: center; justify-content: center;
   text-align: center; padding: 24px; color: var(--muted); }
@@ -606,12 +607,13 @@ async function api(path, body) {
 function fatal() { $("#fatal").classList.add("show"); }
 
 let toastTimer;
-function toast(text) {
+function toast(text, ms = 3500) {
   const node = $("#toast");
   node.textContent = text;
+  node.classList.toggle("long", ms > 3500);
   node.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove("show"), 3500);
+  toastTimer = setTimeout(() => node.classList.remove("show"), ms);
 }
 
 // ---- light/dark: follows the system until the button picks one ----------------------------------
@@ -1887,6 +1889,7 @@ const SLASH_META = [
   { cmd: "/resume", desc: "Resume a session by ID or prefix", insert: "/resume " },
   { cmd: "/diff", desc: "Inspect recent profile changes", instant: true },
   { cmd: "/undo", desc: "Revert the latest profile change", instant: true },
+  { cmd: "/feedback", desc: "How this session's turns were received", instant: true },
   { cmd: "/continue", desc: "Continue an incomplete turn", instant: true },
   { cmd: "/ram", desc: "Toggle Working Memory (RAM) dock", instant: true },
   { cmd: "/canvas", desc: "Toggle Research Canvas (Board / Report / Matrix)", instant: true },
@@ -1971,6 +1974,10 @@ const SLASH = {
   "/diff": () => showDiff(),
   "/agents": () => toast("Delegates: " + (state.delegates || []).map((a) => `${a.name}${a.available ? " (ready)" : " (not installed)"}`).join(" · ")),
   "/undo": () => undoProfile(),
+  "/feedback": async () => {
+    try { toast((await api("/api/command", { action: "feedback" })).message || "No turns recorded yet.", 12000); }
+    catch (e) { toast(e.message); }
+  },
   "/continue": (v) => continueTurn(v),
   "/ram": () => window.hollowRam?.toggleDock(),
   "/canvas": () => window.hollowCanvas?.toggle(),

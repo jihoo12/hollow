@@ -15,7 +15,8 @@ import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 import { eprint, print } from "./ui.ts";
 import { WebApp } from "./web.ts";
-import { distillSessionToEval } from "./distill.ts";
+import { distillSessionToEval, harvestFeedback } from "./distill.ts";
+import * as feedback from "./feedback.ts";
 import { runEvals } from "./evals.ts";
 import { CRITIC_KINDS, EVOLVE_MODES, runEvolveCli } from "./evolve.ts";
 
@@ -72,6 +73,7 @@ interface Option {
   choices?: string[];
   value?: unknown; // for "flag": the value set (default true)
   exclusive?: boolean; // in the group of actions that can't be combined
+  metavar?: string; // for "optional": what the value is called in --help (default ID)
 }
 
 const OPTIONS: Option[] = [
@@ -124,6 +126,14 @@ const OPTIONS: Option[] = [
     flags: ["--distill"], key: "distill", kind: "optional", exclusive: true,
     help: "Distill a session's failure trace (ID, prefix, or latest) into a verified regression eval",
   },
+  {
+    flags: ["--feedback"], key: "feedback", kind: "flag", exclusive: true,
+    help: "Show how your turns were received (edits, re-asks, Stop, commits) across saved sessions",
+  },
+  {
+    flags: ["--harvest"], key: "harvest", kind: "optional", exclusive: true, metavar: "N",
+    help: "Distill up to N (default 3) badly received turns into verified evals under evals/distilled",
+  },
   { flags: ["--repeat"], key: "repeat", kind: "int", help: "With --eval/--evolve, runs per task and profile (default 1)" },
   { flags: ["--concurrency", "-j"], key: "concurrency", kind: "int", help: "With --eval/--evolve, parallel runs (default 1, HOLLOW_EVAL_CONCURRENCY)" },
   { flags: ["--login"], key: "login", kind: "flag", exclusive: true, help: "Sign in with ChatGPT (official OAuth) and exit" },
@@ -143,7 +153,7 @@ export function helpText(): string {
     "",
   ];
   for (const option of OPTIONS) {
-    const takes = option.kind === "flag" ? "" : option.kind === "optional" ? " [ID]" : option.kind === "choice" ? ` {${option.choices!.join(",")}}` : " VALUE";
+    const takes = option.kind === "flag" ? "" : option.kind === "optional" ? ` [${option.metavar ?? "ID"}]` : option.kind === "choice" ? ` {${option.choices!.join(",")}}` : " VALUE";
     const left = `  ${option.flags.join(", ")}${takes}`;
     lines.push(left.length < 22 ? left.padEnd(22) + option.help : `${left}\n${" ".repeat(22)}${option.help}`);
   }
@@ -192,6 +202,8 @@ export function defaultArgs(): Args {
     evolveMode: "full",
     critic: "hollow",
     distill: null,
+    feedback: false,
+    harvest: null,
     repeat: 1,
     concurrency: envInt("HOLLOW_EVAL_CONCURRENCY") ?? 1,
     login: false,
@@ -349,6 +361,25 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (args.evolve !== null) {
       if (args.prompt.length || args.web || args.json) throw new Error("--evolve takes no prompt, --web or --json.");
       return await runEvolveCli(args, selectCredentials(args));
+    }
+    if (args.feedback) {
+      print(feedback.report(args.sessionsDir));
+      return 0;
+    }
+    if (args.harvest !== null) {
+      if (args.web || args.json) throw new Error("--harvest cannot be combined with --web or --json.");
+      const limit = args.harvest === "" ? 3 : Number.parseInt(args.harvest, 10);
+      if (!Number.isInteger(limit) || limit < 1) throw new Error(`--harvest takes a positive count, not '${args.harvest}'.`);
+      const outcomes = await harvestFeedback(args, selectCredentials(args), {
+        limit,
+        onOutcome: (o) => {
+          const what = feedback.describeTurn(o.turn);
+          if (o.result?.saved) print(`[kept] ${o.result.file}  ← ${what}`);
+          else eprint(`[rejected] ${o.error ?? o.result?.validity.reason ?? "failed validity gate"}  ← ${what}`);
+        },
+      });
+      if (!outcomes.length) print("Nothing to harvest: no badly received turns that were not harvested yet (see --feedback).");
+      return 0;
     }
     if (args.distill !== null) {
       if (args.web || args.json) throw new Error("--distill cannot be combined with --web or --json.");

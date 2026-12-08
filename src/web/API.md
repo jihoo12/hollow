@@ -78,7 +78,8 @@ Commands (`action`, with `value` as a string): `model` (name, empty = default), 
 medium, high, xhigh, max, default), `profile` (switch), `new_profile` (copy the current profile under a new
 name and switch), `confirm` ("1"/"0": ask before each bash command), `new_session`, `resume` (session ID or
 prefix, empty = latest), `clear` (empty the conversation), `undo` (put the profile back as it was before the
-latest change; `message` says what was reverted). Commands return 409 while a turn runs.
+latest change; `message` says what was reverted), `feedback` (`message` lists this session's turns with
+the label implicit feedback gave each one). Commands return 409 while a turn runs.
 
 `/api/edit` only takes the index of a message the user wrote (`role: "user"`, not a context note the
 assistant left). If the new turn fails before the model answers, the conversation is left as it was.

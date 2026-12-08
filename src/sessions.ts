@@ -7,6 +7,7 @@ import { agentConfigFrom, listDelegatesFrom, type AgentConfig, type DelegateInfo
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import * as checkpoints from "./checkpoints.ts";
+import * as feedback from "./feedback.ts";
 import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName, promptsDisabled } from "./profiles.ts";
 import * as ram from "./ram.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
@@ -195,6 +196,7 @@ export async function runSessionTurn(
       ...(cacheState ? { cache_state: cacheState } : {}),
       ...(hasCanvasData() ? { canvas } : {}),
       ...(hasSwarmData() ? { swarm } : {}),
+      ...(turns.length ? { feedback: turns } : {}),
     });
     if (hasCanvasData()) canvasMod.compactJournal(jFile, canvas.rev);
   };
@@ -209,6 +211,10 @@ export async function runSessionTurn(
   };
   const label = userInput ?? String([...messages].reverse().find((message) => message.content)?.content ?? "");
   const saved = checkpointProfile(args, session, `before: ${label.split(/\s+/).join(" ").slice(0, 60)}`);
+  // Feedback is worked on in a copy that reaches the session only when the turn is saved.
+  const turns: feedback.FeedbackTurn[] = structuredClone(feedback.feedbackOf(session));
+  const started = feedback.beginTurn(turns, process.cwd(), userInput, base.length, hooks.from);
+  const profileChanged = () => Boolean(saved && checkpoints.changesSince(saved.snapshot, saved.dir).length);
   const subagent = sessionSubagentConfig(args, session);
   try {
     await agent.runTurn(messages, userInput, {
@@ -270,6 +276,13 @@ export async function runSessionTurn(
   } catch (error) {
     reportProfileChanges(saved, hooks);
     if (JSON.stringify(messages) !== JSON.stringify(base)) {
+      feedback.endTurn(turns, started, {
+        messages,
+        userInput,
+        interrupted: isInterrupt(error),
+        error: isInterrupt(error) || error instanceof agent.MaxStepsReached ? undefined : errorText(error),
+        profileChanged: profileChanged(),
+      });
       await save(); // the model made progress: keep it
       if (error instanceof agent.MaxStepsReached) {
         ui.current().notice(`reached max_steps=${error.maxSteps}; progress saved. Use /continue (or say 'continue') to pick up.`);
@@ -281,6 +294,7 @@ export async function runSessionTurn(
     throw error;
   }
   reportProfileChanges(saved, hooks);
+  feedback.endTurn(turns, started, { messages, userInput, profileChanged: profileChanged() });
   await save();
 }
 
@@ -296,6 +310,13 @@ export async function undoProfile(args: Args, session: Session): Promise<string>
   const result = checkpoints.undo(args.profilesDir, profileName(args, session), profileDir(args, session));
   if (!result) return "Nothing to undo: the profile matches every saved snapshot.";
   await applySystemPrompt(args, session); // PROMPT.md or tools may have changed back
+  if (feedback.markProfileUndo(feedback.feedbackOf(session))) {
+    try {
+      await feedback.persist(args.sessionsDir, session);
+    } catch {
+      // saved with the next turn instead
+    }
+  }
   return `Reverted ${checkpoints.describeChanges(result.changes)} (back to ${result.snapshot.created}, ${result.snapshot.label}).`;
 }
 

@@ -27,6 +27,7 @@ import {
 import * as checkpoints from "./checkpoints.ts";
 import * as distillMod from "./distill.ts";
 import * as evolveMod from "./evolve.ts";
+import * as feedback from "./feedback.ts";
 import * as ram from "./ram.ts";
 import { listSessions } from "./storage.ts";
 import * as swarmMod from "./swarm.ts";
@@ -579,6 +580,7 @@ export class WebApp {
       resume: (v) => this.switchSession(v || ""),
       clear: () => this.clear(),
       undo: () => undoProfile(this.args, this.session),
+      feedback: async () => feedback.describeSession(this.session),
     };
     const handler = Object.hasOwn(handlers, action) ? handlers[action] : null;
     if (!handler) throw new Error(`Unknown command '${action}'.`);

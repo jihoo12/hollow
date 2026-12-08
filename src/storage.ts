@@ -122,7 +122,7 @@ export async function saveSession(
   messages: Message[],
   effort: string | null = null,
   profile: string | null = null,
-  extra?: Partial<Pick<Session, "slots" | "cache_state" | "canvas" | "swarm">>,
+  extra?: Partial<Pick<Session, "slots" | "cache_state" | "canvas" | "swarm" | "feedback">>,
 ): Promise<void> {
   const file = path.join(directory, `${session.id}.json`);
   await withFileLock(file, () => {

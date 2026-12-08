@@ -18,10 +18,12 @@ import path from "node:path";
 import { throwIfAborted } from "./abort.ts";
 import * as agent from "./agent.ts";
 import * as evals from "./evals.ts";
+import * as feedback from "./feedback.ts";
 import * as llm from "./llm.ts";
 import type * as oauth from "./oauth.ts";
 import { DEFAULT_PROFILE } from "./profiles.ts";
 import { authModeOf, sessionEffort, sessionModel } from "./sessions.ts";
+import { utcNow } from "./storage.ts";
 import { runBash } from "./tools.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -37,6 +39,8 @@ export interface SessionFailureSignals {
   interrupted: boolean;
   trace: evals.TraceStep[];
   errorSamples: string[];
+  /** What the user did after the turn (implicit feedback), including their own corrections as diffs. */
+  feedback: string[];
 }
 
 export interface DistilledDraft {
@@ -72,6 +76,8 @@ export interface DistillResult {
 
 export interface DistillOptions {
   note?: string;
+  /** Distill this recorded turn (from session.feedback) instead of the whole session. */
+  turn?: feedback.FeedbackTurn;
   outputDir?: string;
   split?: "train" | "holdout";
   verifyBaseline?: boolean;
@@ -83,7 +89,7 @@ export interface DistillOptions {
 const exitCode = (output: string) => Number(/\[exit_code=(-?\d+)\]$/.exec(output)?.[1] ?? NaN);
 
 /** Analyze a session transcript for concrete failure, retry-loop, and interruption signals. */
-export function extractSessionSignals(session: Session): SessionFailureSignals {
+export function extractSessionSignals(session: Session, turn?: feedback.FeedbackTurn): SessionFailureSignals {
   const userPrompts: string[] = [];
   const errorSamples: string[] = [];
   let interrupted = false;
@@ -116,15 +122,20 @@ export function extractSessionSignals(session: Session): SessionFailureSignals {
     }
   }
 
+  const negative = turn ? [turn] : feedback.feedbackOf(session).filter(feedback.isNegative).slice(-2);
+  const prompts = userPrompts.slice(-4);
+  if (turn?.prompt && !prompts.includes(turn.prompt.slice(0, 400))) prompts.push(turn.prompt.slice(0, 400)); // a re-run dropped it
+
   return {
     sessionId: session.id,
-    userPrompts: userPrompts.slice(-4),
+    userPrompts: prompts.slice(-4),
     totalToolCalls,
     failedToolCalls,
     repeatedCalls,
     interrupted,
     trace: trace.slice(-24),
     errorSamples: errorSamples.slice(-6),
+    feedback: negative.map(feedback.evidenceText),
   };
 }
 
@@ -210,6 +221,9 @@ async function defaultSynthesizeDraft(
     "1. `setup` creates tiny self-contained fixture files in the current empty temp directory (bash, exits 0).\n" +
     "2. `check` verifies the solved state deterministically (bash, exits 0 ONLY when solved, and MUST fail on untouched setup!).\n" +
     "3. `prompt` gives the agent a clear, concise task statement.\n" +
+    "When Human Feedback is given, it shows what the user did after the agent's turn. A human correction diff is " +
+    "ground truth: build the fixture around the same kind of mistake and make `check` accept only the corrected " +
+    "behavior. A re-asked or rejected request shows what the user actually meant.\n" +
     "Output ONLY a JSON object inside ```json ... ``` with keys:\n" +
     '{"slug":"short-kebab-name","failure_mode":"...","rationale":"...","setup":"...","check":"...","prompt":"..."}';
 
@@ -224,6 +238,7 @@ async function defaultSynthesizeDraft(
     `\n## User Prompts\n${signals.userPrompts.map((p, i) => `${i + 1}. ${p}`).join("\n") || "(none)"}\n` +
     `\n## Tool Trace\n${compactTrace || "(no tool calls)"}\n` +
     (signals.errorSamples.length ? `\n## Error Samples\n${signals.errorSamples.join("\n---\n")}\n` : "") +
+    (signals.feedback?.length ? `\n## Human Feedback\n${signals.feedback.join("\n\n---\n\n")}\n` : "") +
     `\nSynthesize the minimal regression eval JSON now.`;
 
   const authMode = authModeOf(credentials);
@@ -349,7 +364,7 @@ export async function distillSessionToEval(
 ): Promise<DistillResult> {
   const controller = new AbortController();
   const signal = options.signal ?? controller.signal;
-  const signals = extractSessionSignals(session);
+  const signals = extractSessionSignals(session, options.turn);
   const note = (options.note ?? "").trim();
   const split = options.split ?? "train";
 
@@ -387,4 +402,65 @@ export async function distillSessionToEval(
     validity,
     markdown,
   };
+}
+
+export interface HarvestOutcome {
+  sessionId: string;
+  turn: feedback.FeedbackTurn;
+  result?: DistillResult;
+  error?: string;
+}
+
+export interface HarvestOptions {
+  limit?: number;
+  outputDir?: string;
+  verifyBaseline?: boolean;
+  signal?: AbortSignal;
+  synthesizer?: DistillOptions["synthesizer"];
+  onOutcome?: (outcome: HarvestOutcome) => void;
+}
+
+/**
+ * --harvest: distill the turns users received badly (and that were not harvested yet), newest first, into
+ * verified evals. Each turn is marked harvested, kept or rejected, so it is tried once.
+ */
+export async function harvestFeedback(
+  args: Args,
+  credentials: oauth.Credentials | null,
+  options: HarvestOptions = {},
+): Promise<HarvestOutcome[]> {
+  const limit = options.limit ?? 3;
+  const candidates = feedback
+    .collectFeedback(args.sessionsDir)
+    .filter((entry) => feedback.isNegative(entry.turn) && !entry.turn.harvested)
+    .slice(0, limit);
+  const outcomes: HarvestOutcome[] = [];
+  for (const { session, turn } of candidates) {
+    if (options.signal) throwIfAborted(options.signal);
+    const outcome: HarvestOutcome = { sessionId: session.id, turn };
+    try {
+      outcome.result = await distillSessionToEval(args, credentials, session, {
+        turn,
+        outputDir: options.outputDir,
+        verifyBaseline: options.verifyBaseline ?? false,
+        signal: options.signal,
+        synthesizer: options.synthesizer,
+      });
+      turn.harvested = outcome.result.saved
+        ? { at: utcNow(), file: outcome.result.file }
+        : { at: utcNow(), rejected: outcome.result.validity.reason ?? "failed validity gate" };
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      outcome.error = errorText(error);
+      turn.harvested = { at: utcNow(), rejected: outcome.error.slice(0, 300) };
+    }
+    try {
+      await feedback.persist(args.sessionsDir, session);
+    } catch (error) {
+      outcome.error = (outcome.error ? outcome.error + "; " : "") + `could not mark the session: ${errorText(error)}`;
+    }
+    outcomes.push(outcome);
+    options.onOutcome?.(outcome);
+  }
+  return outcomes;
 }

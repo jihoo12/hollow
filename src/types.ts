@@ -138,6 +138,8 @@ export interface Args {
   evolveMode: "full" | "prompt-only" | "prompt-tool" | "no-archive";
   critic: "hollow" | "claude" | "agy";
   distill: string | null; // distill a session (ID, prefix, or "" for latest) into a verified eval
+  feedback: boolean; // report implicit feedback labels across saved sessions
+  harvest: string | null; // distill up to N negative-feedback turns into evals ("" = default 3)
   repeat: number;
   concurrency: number;
   login: boolean;

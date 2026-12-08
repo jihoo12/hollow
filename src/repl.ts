@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { Interrupted, interrupt, isInterrupt } from "./abort.ts";
 import * as canvasMod from "./canvas.ts";
 import * as context from "./context.ts";
+import * as feedback from "./feedback.ts";
 import * as oauth from "./oauth.ts";
 import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
@@ -203,6 +204,7 @@ export class Repl {
       "/swarm": () => ui.print(swarmMod.describeSwarm(swarmMod.ensureSwarm(this.session))),
       "/agents": () => this.agents(),
       "/diff": () => ui.print(profileDiffText(this.args, this.session)),
+      "/feedback": () => ui.print(feedback.describeSession(this.session)),
       "/undo": async () => ui.eprint(`[${await undoProfile(this.args, this.session)}]`),
     };
   }
@@ -213,7 +215,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /continue  /canvas  /swarm  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /continue  /canvas  /swarm  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /feedback  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
