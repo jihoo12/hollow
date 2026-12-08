@@ -294,13 +294,22 @@ export function nodeDir(): string[] {
 
 /** Run an external agent's CLI, streaming its events to the current front end. Stop kills its process group. */
 export function runCli(
-  name: ExternalAgent, prompt: string, config: AgentConfig, cwd: string, signal?: AbortSignal, readonly = false,
+  name: ExternalAgent,
+  prompt: string,
+  config: AgentConfig,
+  cwd: string,
+  signal?: AbortSignal,
+  readonly = false,
+  env?: Record<string, string>,
 ): Promise<CliResult> {
   const parser: Parser = name === "claude" ? new ClaudeParser() : new AgyParser();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new Interrupted());
     const child = spawn(config.command, cliArgs(name, prompt, config, readonly), {
-      cwd, stdio: ["ignore", "pipe", "pipe"], detached: true,
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+      ...(env ? { env: { ...process.env, ...env } } : {}),
     });
     let failure: unknown = null;
     let stderr = "";
@@ -426,6 +435,7 @@ export interface DelegateTaskOptions {
   readonly: boolean;
   note?: string;
   signal?: AbortSignal;
+  env?: Record<string, string>;
   keep: (log: Message[]) => void;
 }
 
@@ -448,7 +458,7 @@ export async function runDelegateTask(
   let finalText = "";
   try {
     const result = await ui.use(recorder, () =>
-      runners.cli(name, fullPrompt, options.config, options.cwd, options.signal, options.readonly),
+      runners.cli(name, fullPrompt, options.config, options.cwd, options.signal, options.readonly, options.env),
     );
     finalText = (result.text || recorder.said).trim();
     return finalText || `[${name} finished without a report]`;

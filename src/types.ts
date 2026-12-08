@@ -30,12 +30,14 @@ export interface Message {
 
 export interface RamSlot {
   id: string;
-  kind: "file" | "note";
+  kind: "file" | "note" | "canvas";
   title: string;
   path?: string;
   start_line?: number;
   end_line?: number;
   content?: string;
+  canvas_ids?: string[];
+  canvas_depth?: number;
   pinned?: boolean;
   muted?: boolean;
   updated_at: string;
@@ -85,6 +87,8 @@ export interface Session {
   messages: Message[];
   slots?: RamSlot[];
   cache_state?: CacheState;
+  canvas?: unknown;
+  swarm?: unknown;
   effort?: string;
   profile?: string;
   [key: string]: unknown;

@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import * as canvasMod from "./canvas.ts";
 import * as context from "./context.ts";
 import { utcNow } from "./storage.ts";
 import type { CacheState, Message, RamSlot, Session, TokenUsage } from "./types.ts";
@@ -40,17 +41,19 @@ const MAX_WORKSPACE_FILES = 2500;
 
 export interface SlotView {
   id: string;
-  kind: "file" | "note";
+  kind: "file" | "note" | "canvas";
   title: string;
   path?: string;
   start_line?: number;
   end_line?: number;
+  canvas_ids?: string[];
+  canvas_depth?: number;
   pinned: boolean;
   muted: boolean;
   tokens: number;
   chars: number;
   lines: number;
-  status: "live" | "note" | "missing" | "binary" | "error" | "truncated";
+  status: "live" | "note" | "canvas" | "frozen" | "missing" | "binary" | "error" | "truncated";
   hash: string;
   cached: boolean;
   preview: string;
@@ -220,7 +223,41 @@ export function ensureSlots(session: Session): RamSlot[] {
   return session.slots;
 }
 
-function readSlotView(slot: RamSlot, cwd: string, includeContent = false): { view: SlotView; rendered: string } {
+function readSlotView(slot: RamSlot, cwd: string, includeContent = false, canvasData?: unknown): { view: SlotView; rendered: string } {
+  if (slot.kind === "canvas") {
+    const ids = Array.isArray(slot.canvas_ids) ? slot.canvas_ids : [];
+    const depth = typeof slot.canvas_depth === "number" ? slot.canvas_depth : 1;
+    const pinned = Boolean(slot.pinned);
+    const body =
+      pinned && typeof slot.content === "string" && slot.content.trim()
+        ? slot.content
+        : canvasMod.isCanvas(canvasData)
+          ? canvasMod.renderClusterForRam(canvasData, ids, depth)
+          : String(slot.content ?? `[canvas cluster: ${ids.join(", ")}]`);
+    const lines = body ? body.split("\n").length : 0;
+    const rendered = `### Canvas: ${slot.title} (${ids.join(", ")})\n${body}`.trim();
+    const tokens = Math.ceil(context.estimateTextTokens(rendered));
+    const view: SlotView = {
+      id: slot.id,
+      kind: "canvas",
+      title: slot.title,
+      canvas_ids: ids,
+      canvas_depth: depth,
+      pinned,
+      muted: Boolean(slot.muted),
+      tokens,
+      chars: rendered.length,
+      lines,
+      status: pinned ? "frozen" : "canvas",
+      hash: sha256(rendered),
+      cached: false,
+      preview: body.split(/\s+/).filter(Boolean).join(" ").slice(0, 120),
+      updated_at: slot.updated_at,
+      ...(includeContent ? { content: body } : {}),
+    };
+    return { view, rendered };
+  }
+
   if (slot.kind === "note") {
     const body = String(slot.content ?? "");
     const lines = body ? body.split("\n").length : 0;
@@ -389,17 +426,23 @@ export function composeModelView(
   slots: RamSlot[] = [],
   cwd: string = process.cwd(),
   includeSlotContent = false,
+  canvasData?: unknown,
 ): ComposedModelView {
   const slotViews: SlotView[] = [];
   const pinnedSections: { id: string; text: string }[] = [];
   const frontierSections: { id: string; text: string }[] = [];
 
   for (const slot of slots) {
-    const { view, rendered } = readSlotView(slot, cwd, includeSlotContent);
+    const { view, rendered } = readSlotView(slot, cwd, includeSlotContent, canvasData);
     slotViews.push(view);
     if (view.muted) continue;
     if (view.pinned) pinnedSections.push({ id: view.id, text: rendered });
     else frontierSections.push({ id: view.id, text: rendered });
+  }
+
+  const canvasDigest = canvasMod.isCanvas(canvasData) ? canvasMod.renderFrontierDigest(canvasData) : "";
+  if (canvasDigest) {
+    frontierSections.push({ id: "canvas-digest", text: canvasDigest });
   }
 
   // Track which tool_call_ids belong to a muted assistant message so their tool results are omitted together.
@@ -717,6 +760,59 @@ export function upsertNoteSlot(
   return slot;
 }
 
+export function mountCanvasSlot(
+  slots: RamSlot[],
+  ids: string[],
+  canvasData: unknown,
+  options: { depth?: number; title?: string; pinned?: boolean } = {},
+): RamSlot {
+  const cleanIds = [...new Set(ids.map((s) => s.trim()).filter(Boolean))];
+  if (!cleanIds.length) throw new Error("canvas mount requires at least one node ID");
+  const depth = Math.max(0, Math.min(3, options.depth ?? 1));
+  const pinned = Boolean(options.pinned);
+  const key = [...cleanIds].sort().join(",");
+  const now = utcNow();
+  const frozen =
+    pinned && canvasMod.isCanvas(canvasData)
+      ? canvasMod.renderClusterForRam(canvasData, cleanIds, depth)
+      : undefined;
+  const existing = slots.find(
+    (s) => s.kind === "canvas" && [...(s.canvas_ids ?? [])].sort().join(",") === key && (s.canvas_depth ?? 1) === depth,
+  );
+  if (existing) {
+    existing.muted = false;
+    existing.pinned = pinned;
+    if (options.title?.trim()) existing.title = options.title.trim();
+    if (pinned && frozen) existing.content = frozen;
+    else if (!pinned) delete existing.content;
+    existing.updated_at = now;
+    return existing;
+  }
+  const slot: RamSlot = {
+    id: `canvas-${crypto.randomBytes(4).toString("hex")}`,
+    kind: "canvas",
+    title: options.title?.trim() || `Canvas ${cleanIds.slice(0, 3).join(", ")}${cleanIds.length > 3 ? "…" : ""}`,
+    canvas_ids: cleanIds,
+    canvas_depth: depth,
+    ...(frozen ? { content: frozen } : {}),
+    pinned,
+    muted: false,
+    updated_at: now,
+  };
+  slots.push(slot);
+  return slot;
+}
+
+export function refreshCanvasSlot(slots: RamSlot[], id: string, canvasData: unknown): RamSlot {
+  const slot = slots.find((s) => s.id === id && s.kind === "canvas");
+  if (!slot) throw new Error(`Canvas slot '${id}' not found.`);
+  if (canvasMod.isCanvas(canvasData)) {
+    slot.content = canvasMod.renderClusterForRam(canvasData, slot.canvas_ids ?? [], slot.canvas_depth ?? 1);
+  }
+  slot.updated_at = utcNow();
+  return slot;
+}
+
 export function unmountSlot(slots: RamSlot[], idOrPath: string): RamSlot | null {
   const needle = idOrPath.trim();
   const norm = normPosix(needle);
@@ -908,7 +1004,7 @@ function callNameMap(messages: Message[]): Map<string, string> {
 export function inspectRam(session: Session, cwd: string = process.cwd(), includePayload = false): RamSnapshot {
   const messages = session.messages;
   const slots = ensureSlots(session);
-  const composed = composeModelView(messages, slots, cwd, includePayload);
+  const composed = composeModelView(messages, slots, cwd, includePayload, session.canvas);
   const matchedPrefix = matchedCachePrefixCount(composed.hashes, session.cache_state);
 
   const cachedMessageIndices = new Set<number>();

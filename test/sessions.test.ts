@@ -40,7 +40,7 @@ test("the bundled default profile prompt", async (t) => {
   assert.equal(profiles.profilePrompt(bundled, "missing"), "");
   const { specs, errors } = await tools.loadTools(bundled);
   assert.deepEqual(errors, []);
-  assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "search", "write"]);
+  assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "search", "web_fetch", "web_search", "write"]);
   // Progressive disclosure: --web injects live visuals guidance, plain CLI omits it
   assert.ok(!prompt.includes("D3.js v7"));
   const webPrompt = await profiles.loadSystemPrompt(cli.parseArgs(["--web"]));
@@ -158,7 +158,11 @@ test("a tool written mid-turn is available on the next step", async (t) => {
   });
   const { code, err } = await run("build a tool");
   assert.equal(code, 0, err);
-  assert.deepEqual(seen, [["bash", "context", "task"], ["bash", "echo", "context", "task"], ["bash", "echo", "context", "task"]]);
+  assert.deepEqual(seen, [
+    ["bash", "context", "task", "canvas", "swarm"],
+    ["bash", "echo", "context", "task", "canvas", "swarm"],
+    ["bash", "echo", "context", "task", "canvas", "swarm"],
+  ]);
   const saved = storage.loadSession(directory);
   assert.equal(saved.profile, "default");
   assert.equal(saved.messages.at(-2)!.content, "echo:hi");

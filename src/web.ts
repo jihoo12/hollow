@@ -13,6 +13,7 @@ import path from "node:path";
 
 import { interrupt, isInterrupt } from "./abort.ts";
 import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
+import * as canvasMod from "./canvas.ts";
 import * as context from "./context.ts";
 import * as oauth from "./oauth.ts";
 import {
@@ -26,6 +27,7 @@ import {
 import * as checkpoints from "./checkpoints.ts";
 import * as ram from "./ram.ts";
 import { listSessions } from "./storage.ts";
+import * as swarmMod from "./swarm.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
@@ -369,6 +371,8 @@ export class WebApp {
   /** Settles when the running turn has finished and been saved. */
   running: Promise<void> = Promise.resolve();
   server: http.Server | null = null;
+  private activeSwarm: swarmMod.SwarmRuntime | null = null;
+  private workerTokens = new Map<string, { author: canvasMod.Author; focus?: string; seenBatches: Set<string> }>();
   private uiSignature = "";
   private uiPending = false;
   private poller: NodeJS.Timeout | undefined;
@@ -387,6 +391,8 @@ export class WebApp {
     const current = profileName(args, session);
     const profiles = listProfiles(args.profilesDir);
     const ramSnap = ram.inspectRam(session, process.cwd(), false);
+    const canvas = canvasMod.ensureCanvas(session);
+    const swarm = swarmMod.ensureSwarm(session);
     return {
       session: { id: session.id, saved: session.updated_at !== null },
       model: sessionModel(args, this.authMode, session),
@@ -400,6 +406,9 @@ export class WebApp {
       context_tokens: ramSnap.summary.active_tokens,
       context_warn: contextWarn(args, session),
       ram: ramSnap,
+      canvas,
+      canvas_lint: canvasMod.computeLint(canvas),
+      swarm,
       messages: session.messages
         .map((message, index) => visibleMessage(message, index))
         .filter((message) => message.role !== "system"),
@@ -514,6 +523,21 @@ export class WebApp {
           from: from ?? undefined,
           onProfileChange: (files) => this.hub.emit("profile_changed", { files }),
           onRamChange: (snapshot) => this.hub.broadcast("ram_state", { ram: snapshot }),
+          onCanvasChange: (canvas, event) =>
+            this.hub.broadcast("canvas_op", {
+              rev: event.rev,
+              author: event.author,
+              channel: event.channel,
+              touched: event.touched,
+              summary: event.summary,
+              canvas,
+              lint: canvasMod.computeLint(canvas),
+            }),
+          onSwarmChange: (swarm) => this.hub.broadcast("swarm_state", { swarm }),
+          onSwarmRuntime: (runtime) => {
+            this.activeSwarm = runtime;
+          },
+          canvasBridge: (worker) => this.issueWorkerBridge(worker),
         }),
       );
     } catch (error) {
@@ -591,10 +615,29 @@ export class WebApp {
     this.session = await activateSession(this.args, this.authMode, resume);
   }
 
+  private issueWorkerBridge(worker: swarmMod.SwarmWorker): { url: string; token: string; revoke: () => void } | null {
+    if (!this.port) return null;
+    const token = crypto.randomBytes(18).toString("base64url");
+    this.workerTokens.set(token, {
+      author: swarmMod.workerAuthor(worker),
+      focus: worker.focus,
+      seenBatches: new Set(),
+    });
+    return {
+      url: `http://127.0.0.1:${this.port}/api/canvas/ops`,
+      token,
+      revoke: () => {
+        this.workerTokens.delete(token);
+      },
+    };
+  }
+
   private async clear(): Promise<void> {
     const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
     this.session.slots = [];
     delete this.session.cache_state;
+    delete this.session.canvas;
+    delete this.session.swarm;
     await replaceMessages(this.args, this.session, this.authMode, initial);
   }
 
@@ -713,6 +756,21 @@ export class WebApp {
           feedback = count ? `Restored ${count} muted block(s)` : "Nothing muted";
           break;
         }
+        case "mount_canvas": {
+          const ids = Array.isArray(data.ids) ? data.ids.map(String).filter(Boolean) : [];
+          const depth = typeof data.depth === "number" && Number.isInteger(data.depth) ? data.depth : 1;
+          const pinned = Boolean(data.pinned);
+          const title = typeof data.title === "string" ? data.title : undefined;
+          const slot = ram.mountCanvasSlot(slots, ids, canvasMod.ensureCanvas(this.session), { depth, title, pinned });
+          feedback = `Mounted canvas [${ids.join(",")}] → ${slot.pinned ? "pinned snapshot" : "live frontier"}`;
+          break;
+        }
+        case "refresh_canvas": {
+          const id = String(data.id ?? "");
+          const slot = ram.refreshCanvasSlot(slots, id, canvasMod.ensureCanvas(this.session));
+          feedback = `Refreshed frozen canvas snapshot "${slot.title}"`;
+          break;
+        }
         default:
           throw new Error(`Unknown RAM action '${action}'.`);
       }
@@ -794,6 +852,51 @@ export class WebApp {
     return given.length === expected.length && crypto.timingSafeEqual(given, expected);
   }
 
+  private workerGrant(request: http.IncomingMessage) {
+    const raw = String(request.headers["x-hollow-canvas-token"] ?? "");
+    if (!raw) return null;
+    for (const [tok, grant] of this.workerTokens) {
+      const a = Buffer.from(raw);
+      const b = Buffer.from(tok);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return grant;
+    }
+    return null;
+  }
+
+  async applyCanvasOps(
+    ops: canvasMod.CanvasOp[],
+    author: canvasMod.Author,
+    channel: canvasMod.ApplyChannel,
+    defaultParent?: string,
+    seenBatches?: Set<string>,
+  ): Promise<canvasMod.ApplyBatchResult> {
+    const canvas = canvasMod.ensureCanvas(this.session);
+    const jFile = canvasMod.journalPath(this.args.sessionsDir, this.session.id);
+    const res = canvasMod.applyBatch(canvas, ops, {
+      author,
+      channel,
+      defaultParent,
+      journalFile: jFile,
+      seenBatches,
+      onApplied: (event) => {
+        this.hub.broadcast("canvas_op", {
+          rev: event.rev,
+          author: event.author,
+          channel: event.channel,
+          touched: event.touched,
+          summary: event.summary,
+          canvas,
+          lint: canvasMod.computeLint(canvas),
+        });
+        this.hub.broadcast("ram_state", { ram: ram.inspectRam(this.session, process.cwd(), false) });
+      },
+    });
+    if (!this.busy && res.results.some((r) => r.ok)) {
+      await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
+    }
+    return res;
+  }
+
   async handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
     if (!this.hostOk(request)) return json(response, 403, { error: "Unexpected Host header." });
     const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
@@ -803,7 +906,9 @@ export class WebApp {
       if (method !== "GET" && method !== "HEAD") return json(response, 405, { error: "Method not allowed." });
       return this.page(pathname, response);
     }
-    if (!this.tokenOk(request)) {
+    // Scoped worker bridge token is allowed ONLY on POST /api/canvas/ops
+    const workerGrant = pathname === "/api/canvas/ops" && method === "POST" ? this.workerGrant(request) : null;
+    if (!workerGrant && !this.tokenOk(request)) {
       return json(response, 401, { error: "Missing or wrong token. Open the URL printed in the terminal." });
     }
     try {
@@ -817,8 +922,80 @@ export class WebApp {
           const q = new URL(request.url ?? "/", "http://localhost").searchParams.get("q") ?? "";
           return json(response, 200, { files: ram.listWorkspaceFiles(process.cwd(), q) });
         }
+        if (pathname === "/api/canvas") {
+          const canvas = canvasMod.ensureCanvas(this.session);
+          return json(response, 200, { canvas, lint: canvasMod.computeLint(canvas) });
+        }
+        if (pathname === "/api/swarm") {
+          return json(response, 200, { swarm: swarmMod.ensureSwarm(this.session) });
+        }
       } else if (method === "POST") {
         const data = await readBody(request);
+        if (pathname === "/api/canvas/ops") {
+          const ops = Array.isArray(data.ops) ? (data.ops as canvasMod.CanvasOp[]) : [];
+          const author: canvasMod.Author = workerGrant ? workerGrant.author : { id: "human", kind: "human" };
+          const channel: canvasMod.ApplyChannel = workerGrant ? "http" : "ui";
+          const res = await this.applyCanvasOps(ops, author, channel, workerGrant?.focus, workerGrant?.seenBatches);
+          const canvas = canvasMod.ensureCanvas(this.session);
+          return json(response, 200, { ...res, canvas, lint: canvasMod.computeLint(canvas) });
+        }
+        if (pathname === "/api/canvas/pos") {
+          const positions = isRecord(data.positions) ? (data.positions as Record<string, { x: number; y: number } | null>) : {};
+          const updated = canvasMod.setNodePositions(canvasMod.ensureCanvas(this.session), positions);
+          if (!this.busy && updated) {
+            await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
+          }
+          return json(response, 200, { updated });
+        }
+        if (pathname === "/api/canvas/export") {
+          const slug = typeof data.slug === "string" ? data.slug : undefined;
+          const out = canvasMod.exportCanvas(canvasMod.ensureCanvas(this.session), process.cwd(), slug);
+          return json(response, 200, out);
+        }
+        if (pathname === "/api/swarm/steer") {
+          const id = String(data.id ?? "").trim();
+          const text = String(data.text ?? "").trim();
+          if (!this.activeSwarm) return json(response, 409, { error: "No active swarm is running." });
+          const item = this.activeSwarm.steer(id, "human", text);
+          return json(response, 200, { ok: true, item, swarm: this.activeSwarm.state });
+        }
+        if (pathname === "/api/swarm/kill") {
+          const id = String(data.id ?? "").trim();
+          if (!this.activeSwarm) return json(response, 409, { error: "No active swarm is running." });
+          const ok = this.activeSwarm.kill(id);
+          return json(response, ok ? 200 : 404, { ok, swarm: this.activeSwarm.state });
+        }
+        if (pathname === "/api/swarm/post") {
+          const text = String(data.text ?? "").trim();
+          const to = typeof data.to === "string" ? data.to : undefined;
+          const refs = Array.isArray(data.refs) ? data.refs.map(String) : undefined;
+          if (this.activeSwarm) {
+            const msg = this.activeSwarm.postBoard("human", text, to, refs);
+            return json(response, 200, { ok: true, msg, swarm: this.activeSwarm.state });
+          }
+          const swarm = swarmMod.ensureSwarm(this.session);
+          if (!text) throw new Error("board message text must not be empty");
+          swarm.seq.board += 1;
+          const msg: swarmMod.SwarmBoardMessage = {
+            id: `B${swarm.seq.board}`,
+            from: "human",
+            ...(to?.trim() ? { to: to.trim().replace(/^@/, "") } : {}),
+            text: text.slice(0, 1200),
+            ...(refs?.length ? { refs } : {}),
+            at: new Date().toISOString(),
+          };
+          swarm.board.push(msg);
+          if (!this.busy) await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
+          this.hub.broadcast("swarm_state", { swarm });
+          return json(response, 200, { ok: true, msg, swarm });
+        }
+        if (pathname === "/api/swarm/clear") {
+          if (this.busy) throw new Busy();
+          this.session.swarm = swarmMod.emptySwarm();
+          await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
+          this.hub.broadcast("swarm_state", { swarm: this.session.swarm });
+          return json(response, 200, { ok: true, swarm: this.session.swarm });
+        }
         if (pathname === "/api/send") {
           this.send(String(data.text ?? ""));
           return json(response, 202, { ok: true });

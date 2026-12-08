@@ -2,6 +2,7 @@
 
 import { isInterrupt } from "./abort.ts";
 import * as agent from "./agent.ts";
+import * as canvasMod from "./canvas.ts";
 import { agentConfigFrom, listDelegatesFrom, type AgentConfig, type DelegateInfo } from "./delegates.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
@@ -9,6 +10,7 @@ import * as checkpoints from "./checkpoints.ts";
 import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName } from "./profiles.ts";
 import * as ram from "./ram.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
+import * as swarmMod from "./swarm.ts";
 import type { Args, CacheState, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
@@ -91,6 +93,15 @@ export function sessionSubagentConfig(args: Args, session?: Session | null): { m
 
 export async function activateSession(args: Args, authMode: string, resume: string | null): Promise<Session> {
   const session = resume === null ? newSession(sessionModel(args, authMode), authMode, []) : loadSession(args.sessionsDir, resume);
+  if (resume !== null) {
+    const jFile = canvasMod.journalPath(args.sessionsDir, session.id);
+    if (session.canvas || canvasMod.isCanvas(session.canvas)) {
+      canvasMod.replayJournal(canvasMod.ensureCanvas(session), jFile);
+    } else {
+      const probe = canvasMod.emptyCanvas();
+      if (canvasMod.replayJournal(probe, jFile) > 0) session.canvas = probe;
+    }
+  }
   await applySystemPrompt(args, session);
   return session;
 }
@@ -120,6 +131,14 @@ export interface TurnHooks {
   onProfileChange?: (changes: checkpoints.Change[]) => void;
   /** Called whenever Working Memory (RAM) slots, muting, or cache frontier changes during a turn. */
   onRamChange?: (snapshot: ram.RamSnapshot) => void;
+  /** Called whenever the Research Canvas changes during a turn (or from a swarm worker). */
+  onCanvasChange?: (canvas: canvasMod.Canvas, event: canvasMod.CanvasAppliedEvent) => void;
+  /** Called whenever Research Swarm state changes. */
+  onSwarmChange?: (state: swarmMod.SwarmState) => void;
+  /** Exposes the active SwarmRuntime while a turn is running (for live human steer/kill). */
+  onSwarmRuntime?: (runtime: swarmMod.SwarmRuntime | null) => void;
+  /** Optional scoped HTTP canvas bridge for write-capable external delegates. */
+  canvasBridge?: (worker: swarmMod.SwarmWorker) => { url: string; token: string; revoke: () => void } | null;
   /** Start from the session's first `from` messages instead of all of them (edit and re-run a message). */
   from?: number;
   /** Filled in with the turn's counts. */
@@ -162,13 +181,32 @@ export async function runSessionTurn(
   const base = hooks.from === undefined ? session.messages : session.messages.slice(0, hooks.from);
   const messages: Message[] = [...base];
   const slots = ram.ensureSlots(session).map((s) => ({ ...s }));
+  const canvas = canvasMod.ensureCanvas(session);
+  const swarm = swarmMod.ensureSwarm(session);
+  const jFile = canvasMod.journalPath(args.sessionsDir, session.id);
+  const seenBatches = new Set<string>();
   let cacheState: CacheState | undefined = session.cache_state;
   const profile = profileName(args, session);
-  const save = () =>
-    saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile, {
+  const hasCanvasData = () => canvas.rev > 0 || Object.keys(canvas.nodes).length > 0 || canvas.report.length > 0;
+  const hasSwarmData = () => swarm.workers.length > 0 || swarm.board.length > 0 || Boolean(swarm.goal);
+  const save = async () => {
+    await saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile, {
       ...(slots.length || session.slots ? { slots } : {}),
       ...(cacheState ? { cache_state: cacheState } : {}),
+      ...(hasCanvasData() ? { canvas } : {}),
+      ...(hasSwarmData() ? { swarm } : {}),
     });
+    if (hasCanvasData()) canvasMod.compactJournal(jFile, canvas.rev);
+  };
+  const emitRam = () => {
+    hooks.onRamChange?.(
+      ram.inspectRam(
+        { ...session, messages, slots, cache_state: cacheState, ...(hasCanvasData() ? { canvas } : {}) },
+        process.cwd(),
+        false,
+      ),
+    );
+  };
   const label = userInput ?? String([...messages].reverse().find((message) => message.content)?.content ?? "");
   const saved = checkpointProfile(args, session, `before: ${label.split(/\s+/).join(" ").slice(0, 60)}`);
   const subagent = sessionSubagentConfig(args, session);
@@ -196,9 +234,33 @@ export async function runSessionTurn(
         onCacheUpdate: (next) => {
           cacheState = next;
         },
-        onRamChange: () => {
-          hooks.onRamChange?.(ram.inspectRam({ ...session, messages, slots, cache_state: cacheState }, process.cwd(), false));
+        onRamChange: emitRam,
+      },
+      canvas: {
+        canvas,
+        journalFile: jFile,
+        seenBatches,
+        onApplied: (event) => {
+          hooks.onCanvasChange?.(canvas, event);
+          emitRam();
         },
+        mountToRam: (ids, depth, title, pinned) => {
+          const slot = ram.mountCanvasSlot(slots, ids, canvas, { depth, title, pinned });
+          emitRam();
+          return `mounted canvas cluster [${ids.join(",")}] as ${slot.id} (${slot.pinned ? "pinned snapshot" : "live frontier"})`;
+        },
+        unmountFromRam: (id) => {
+          const removed = ram.unmountSlot(slots, id);
+          if (!removed) return `[error] slot '${id}' not found`;
+          emitRam();
+          return `unmounted ${removed.title} (${removed.id})`;
+        },
+      },
+      swarm: {
+        state: swarm,
+        onSwarmChange: hooks.onSwarmChange,
+        onRuntimeReady: hooks.onSwarmRuntime,
+        canvasBridge: hooks.canvasBridge,
       },
       contextWarn: contextWarn(args, session),
       signal,

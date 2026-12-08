@@ -3,11 +3,13 @@
 import readline from "node:readline";
 
 import { Interrupted, interrupt, isInterrupt } from "./abort.ts";
+import * as canvasMod from "./canvas.ts";
 import * as context from "./context.ts";
 import * as oauth from "./oauth.ts";
 import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
 import * as ram from "./ram.ts";
+import * as swarmMod from "./swarm.ts";
 import {
   activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
   runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
@@ -197,6 +199,8 @@ export class Repl {
       "/mute": (argument) => this.toggleMute(argument, true),
       "/unmute": (argument) => this.toggleMute(argument, false),
       "/dedupe": () => this.dedupe(),
+      "/canvas": (argument) => this.canvasCmd(argument),
+      "/swarm": () => ui.print(swarmMod.describeSwarm(swarmMod.ensureSwarm(this.session))),
       "/agents": () => this.agents(),
       "/diff": () => ui.print(profileDiffText(this.args, this.session)),
       "/undo": async () => ui.eprint(`[${await undoProfile(this.args, this.session)}]`),
@@ -209,7 +213,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /continue  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /continue  /canvas  /swarm  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
@@ -361,8 +365,34 @@ export class Repl {
     const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
     this.session.slots = [];
     delete this.session.cache_state;
+    delete this.session.canvas;
+    delete this.session.swarm;
     await replaceMessages(this.args, this.session, this.authMode, initial);
     ui.eprint("[cleared]");
+  }
+
+  async canvasCmd(argument: string): Promise<void> {
+    const canvas = canvasMod.ensureCanvas(this.session);
+    const parts = argument.split(/\s+/).filter(Boolean);
+    if (!parts.length) {
+      ui.print(canvasMod.renderOutline(canvas));
+      return;
+    }
+    if (parts[0] === "export") {
+      const { mdPath, jsonPath } = canvasMod.exportCanvas(canvas, process.cwd(), parts[1]);
+      ui.eprint(`[exported canvas to ${mdPath} and ${jsonPath}]`);
+      return;
+    }
+    if (parts[0] === "mount") {
+      const pinned = parts.includes("--pin");
+      const ids = parts.slice(1).filter((p) => p !== "--pin");
+      if (!ids.length) throw new Error("Usage: /canvas mount <id...> [--pin]");
+      const slot = ram.mountCanvasSlot(ram.ensureSlots(this.session), ids, canvas, { pinned });
+      await this.persistRam();
+      ui.eprint(`[mounted canvas [${ids.join(",")}] as ${slot.id}]`);
+      return;
+    }
+    ui.print(canvasMod.renderOutline(canvas, { focus: parts[0], depth: 2 }));
   }
 
   private async persistRam(): Promise<void> {

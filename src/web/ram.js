@@ -797,6 +797,29 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
     noteSec.append(noteList);
     body.append(noteSec);
 
+    // Section 2.5: Mounted Canvas Clusters
+    const canvasSlots = ram.slots.filter((x) => x.kind === "canvas");
+    if (canvasSlots.length) {
+      const cvSec = el("section");
+      const cvHead = el("div", "ram-sec-head");
+      cvHead.innerHTML = `<h4><span class="ram-sec-dot live"></span>Canvas Clusters (${canvasSlots.length})</h4>`;
+      cvSec.append(cvHead);
+      const cvList = el("div", "ram-slots");
+      for (const slot of canvasSlots) {
+        const card = renderSlotCard(slot);
+        if (slot.pinned) {
+          const refBtn = el("button", "ram-mini-btn", "Refresh");
+          refBtn.type = "button";
+          refBtn.title = "Re-freeze pinned snapshot from latest Canvas";
+          refBtn.onclick = () => mutateRam({ action: "refresh_canvas", id: slot.id });
+          card.querySelector(".ram-slot-acts")?.prepend(refBtn);
+        }
+        cvList.append(card);
+      }
+      cvSec.append(cvList);
+      body.append(cvSec);
+    }
+
     // Section 3: 0-Token Hygiene
     const hygSec = el("section");
     const hygHead = el("div", "ram-sec-head");
@@ -1371,6 +1394,8 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
       renderSelectBar();
     },
     toggleDock: () => setDockOpen(!isDockOpen()),
+    isOpen: () => isDockOpen(),
+    setOpen: (open) => setDockOpen(Boolean(open)),
     openXray,
     mutate: mutateRam,
   };

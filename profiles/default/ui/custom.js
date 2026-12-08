@@ -30,6 +30,12 @@
       '<path d="M4 4v16h16M8 15l4-5 3 2 5-6"/><path d="M17 6h3v3"/>',
     ],
     [
+      "Deep research with Swarm",
+      "Canvas evidence graph + parallel agents",
+      "Use the Research Canvas and Swarm (parallel scouts + deep diver + skeptic) to investigate a topic, verify claims with evidence, and build a cited Living Report. Ask me what topic to research.",
+      '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9 15.8 7.1M8.2 13.1l7.6 3.8"/>',
+    ],
+    [
       "Interactive concept demo",
       "Fourier transform with math & live widget",
       "Explain the Fourier transform using an intuitive example, math, and a small interactive widget.",

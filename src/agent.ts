@@ -1,12 +1,14 @@
 /** The agent loop: call the model, run requested tools, repeat. */
 
 import { isInterrupt } from "./abort.ts";
+import * as canvasMod from "./canvas.ts";
 import * as context from "./context.ts";
 import { isExternalAgent, runDelegateTask, type AgentConfig, type ExternalAgent } from "./delegates.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import type { PromptFn } from "./profiles.ts";
 import * as ram from "./ram.ts";
+import * as swarmMod from "./swarm.ts";
 import * as tools from "./tools.ts";
 import type { CacheState, Handlers, Message, RamSlot, TokenUsage, ToolArgs, ToolCall, ToolSpec } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -86,7 +88,7 @@ export const noPrompts: PromptFn = () => "";
 
 const SUBAGENT_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
 /** Built-in read-only tools safe to run concurrently when called together in a step. */
-export const PARALLEL_TOOLS = new Set(["read", "search"]);
+export const PARALLEL_TOOLS = new Set(["read", "search", "web_search", "web_fetch"]);
 
 /** True if this tool call can safely execute concurrently with adjacent parallel-safe calls. */
 function isParallelSafe(call: ToolCall): boolean {
@@ -253,6 +255,22 @@ export interface RamTurnAccess {
   onRamChange?: () => void;
 }
 
+export interface CanvasTurnAccess {
+  canvas: canvasMod.Canvas;
+  journalFile?: string;
+  seenBatches?: Set<string>;
+  onApplied?: (event: canvasMod.CanvasAppliedEvent) => void;
+  mountToRam?: (ids: string[], depth: number, title?: string, pinned?: boolean) => string;
+  unmountFromRam?: (id: string) => string;
+}
+
+export interface SwarmTurnAccess {
+  state: swarmMod.SwarmState;
+  onSwarmChange?: (state: swarmMod.SwarmState) => void;
+  canvasBridge?: (worker: swarmMod.SwarmWorker) => { url: string; token: string; revoke: () => void } | null;
+  onRuntimeReady?: (runtime: swarmMod.SwarmRuntime | null) => void;
+}
+
 export interface TurnOptions {
   baseUrl: string;
   apiKey: string;
@@ -274,14 +292,24 @@ export interface TurnOptions {
   cwd?: string;
   /** Filled in as the turn runs. */
   stats?: TurnStats;
-  /** 0 for the user's turn, 1 inside a task (which can't start another). */
+  /** 0 for the user's turn, 1 inside a task or swarm worker (which can't start another). */
   depth?: number;
   /** The profile's prompts/<name>.md (subagent, delegate, recovery, context-warn, max-steps). */
   prompt?: PromptFn;
-  /** External coding agents (claude, agy) that the task tool may delegate to. */
+  /** External coding agents (claude, agy) that the task/swarm tools may delegate to. */
   delegates?: DelegateAccess;
   /** Shared Live Working Memory (RAM) slots and cache-prefix tracking. */
   ram?: RamTurnAccess;
+  /** Shared Research Canvas state and callbacks. */
+  canvas?: CanvasTurnAccess;
+  /** Research Swarm state and live runtime hooks. */
+  swarm?: SwarmTurnAccess;
+  /** Additional tools injected for swarm workers (e.g. scoped canvas + board). */
+  extraTools?: { specs: ToolSpec[]; handlers: Handlers };
+  /** Pending steering inbox messages drained between steps for swarm workers. */
+  drainInbox?: () => swarmMod.SwarmInboxMessage[];
+  /** Optional activity callback for swarm worker progress telemetry. */
+  onStepActivity?: (text: string) => void;
 }
 
 /** What a sub-agent did, kept on the task's tool message for display: no opaque or model-only fields. */
@@ -406,7 +434,7 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
         });
   };
   const request: Send = (raw, specs, onText) => {
-    const composed = ram.composeModelView(raw, ramAccess?.slots ?? [], cwd);
+    const composed = ram.composeModelView(raw, ramAccess?.slots ?? [], cwd, false, depth === 0 ? options.canvas?.canvas : undefined);
     lastSentHashes = composed.hashes;
     const history = composed.payload;
     return credentials
@@ -424,9 +452,104 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
   let recoveries = 0;
   const out = ui.current();
 
+  const canvasAccess = depth === 0 ? options.canvas : undefined;
+  const swarmAccess = depth === 0 ? options.swarm : undefined;
+  let swarmRuntime: swarmMod.SwarmRuntime | null = null;
+  if (swarmAccess && canvasAccess) {
+    swarmRuntime = new swarmMod.SwarmRuntime({
+      state: swarmAccess.state,
+      canvas: canvasAccess.canvas,
+      cwd,
+      journalFile: canvasAccess.journalFile,
+      seenBatches: canvasAccess.seenBatches,
+      parentSignal: signal,
+      delegateConfig: (name) => options.delegates?.config(name) ?? { command: name, model: null, args: [] },
+      delegatePromptNote: (name, ro) =>
+        (options.prompt ?? noPrompts)("delegate", {
+          name,
+          mode: ro ? "read-only (do not modify files)" : "read-write",
+        }),
+      onCanvasApplied: canvasAccess.onApplied,
+      onSwarmChange: swarmAccess.onSwarmChange,
+      canvasBridge: swarmAccess.canvasBridge,
+      runHollowWorker: async (wArgs) => {
+        const baseSystem = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
+        const withWorkerNote = (text: string) => [text, wArgs.systemNote].filter(Boolean).join("\n\n");
+        const wMessages: Message[] = buildInitialMessages(withWorkerNote(baseSystem));
+        const wStart = wMessages.length;
+        const parentRefresh = options.refresh;
+        const wRefresh: Refresh | undefined = parentRefresh && (async () => {
+          const loaded = await parentRefresh();
+          if (!wArgs.worker.readonly) return { ...loaded, system: loaded.system ? withWorkerNote(loaded.system) : "" };
+          const specs = loaded.specs.filter((spec) => spec.function.name !== "write" && spec.function.name !== "edit");
+          const filtered = Object.fromEntries(
+            Object.entries(loaded.handlers).filter(([name]) => name !== "write" && name !== "edit"),
+          );
+          return { system: loaded.system ? withWorkerNote(loaded.system) : "", specs, handlers: filtered };
+        });
+        const wStats = newStats();
+        const wModel = options.subagentModel || options.model;
+        const wEffort = wArgs.worker.effort || options.subagentEffort || options.effort || null;
+        const view = ui.subagent(ui.current(), `swarm:${wArgs.worker.id} (${wArgs.worker.role})`);
+        try {
+          await ui.use(view, () =>
+            runTurn(wMessages, wArgs.prompt, {
+              ...options,
+              model: wModel,
+              effort: wEffort,
+              promptCacheKey: options.promptCacheKey ? `${options.promptCacheKey}:swarm:${wArgs.worker.id}` : null,
+              refresh: wRefresh,
+              signal: wArgs.signal,
+              stats: wStats,
+              ram: undefined,
+              canvas: undefined,
+              swarm: undefined,
+              depth: 1,
+              extraTools: {
+                specs: [canvasMod.SPEC, swarmMod.BOARD_SPEC],
+                handlers: { canvas: wArgs.canvasHandler, board: wArgs.boardHandler },
+              },
+              drainInbox: wArgs.drainInbox,
+              onStepActivity: wArgs.onActivity,
+            }),
+          );
+        } finally {
+          view.close();
+          if (stats) {
+            stats.steps += wStats.steps;
+            stats.toolCalls += wStats.toolCalls;
+            stats.inputTokens += wStats.inputTokens;
+            stats.cachedTokens += wStats.cachedTokens;
+            stats.outputTokens += wStats.outputTokens;
+            stats.reasoningTokens += wStats.reasoningTokens;
+          }
+        }
+        return {
+          report: taskReport(wMessages, wStart) || "(worker finished without a final report)",
+          stats: {
+            steps: wStats.steps,
+            toolCalls: wStats.toolCalls,
+            inputTokens: wStats.inputTokens,
+            outputTokens: wStats.outputTokens,
+          },
+        };
+      },
+    });
+    swarmAccess.onRuntimeReady?.(swarmRuntime);
+  }
+
   try {
     if (userInput !== null) messages.push({ role: "user", content: userInput });
     for (let step = 0; maxSteps <= 0 || step < maxSteps; step++) {
+      if (options.drainInbox) {
+        const incoming = options.drainInbox();
+        if (incoming.length) {
+          const text = incoming
+            .map((m) => `[hollow: live steering from ${m.from}]: ${m.text}`)
+            .join("\n");
+          messages.push({ role: "user", content: text });
+        }
+      }
       if (refresh) {
         const loaded = await refresh();
         stepTools = loaded.specs;
@@ -435,10 +558,31 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
           messages[0] = { role: "system", content: loaded.system };
         }
       }
-      const stepHandlers: Handlers = { ...handlers, context: context.makeHandler(messages, false, ramToolCtx) };
-      const builtins: ToolSpec[] = [context.SPEC];
+      const stepHandlers: Handlers = {
+        ...handlers,
+        context: context.makeHandler(messages, false, ramToolCtx),
+        ...(options.extraTools?.handlers ?? {}),
+      };
+      const builtins: ToolSpec[] = [context.SPEC, ...(options.extraTools?.specs ?? [])];
       const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
       if (depth === 0) builtins.push(TASK_SPEC);
+      if (canvasAccess) {
+        builtins.push(canvasMod.SPEC);
+        stepHandlers.canvas = canvasMod.makeHandler({
+          canvas: canvasAccess.canvas,
+          author: { id: "lead", kind: "lead" },
+          cwd,
+          journalFile: canvasAccess.journalFile,
+          seenBatches: canvasAccess.seenBatches,
+          onApplied: canvasAccess.onApplied,
+          mountToRam: canvasAccess.mountToRam,
+          unmountFromRam: canvasAccess.unmountFromRam,
+        });
+      }
+      if (swarmRuntime && canvasAccess) {
+        builtins.push(swarmMod.SWARM_SPEC);
+        stepHandlers.swarm = swarmMod.makeSwarmHandler(swarmRuntime, canvasAccess.canvas);
+      }
       let streamed = false;
       let msg: Message;
       try {
@@ -477,6 +621,7 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       const runOne = async (call: ToolCall): Promise<Message> => {
         const fn = call.function ?? { name: "", arguments: "" };
         const name = fn.name ?? "";
+        options.onStepActivity?.(`calling ${name}…`);
         let callTaskLog: Message[] | null = null;
         const callHandlers: Handlers =
           depth === 0 && name === "task"
@@ -517,7 +662,9 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
           i++;
         }
       }
-      const activeView = ramAccess ? ram.composeModelView(messages, ramAccess.slots, cwd).payload : messages;
+      const activeView = ramAccess
+        ? ram.composeModelView(messages, ramAccess.slots, cwd, false, canvasAccess?.canvas).payload
+        : messages;
       const footer = contextFooter(activeView, msg.usage?.input_tokens, contextWarn, options.prompt);
       if (footer) {
         const last = messages[messages.length - 1];
@@ -530,5 +677,10 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
     if (progressed) closeInterruptedTurn(messages, error);
     else messages.splice(startLen);
     throw error;
+  } finally {
+    if (swarmRuntime) {
+      if (swarmRuntime.hasRunning()) await swarmRuntime.killAll();
+      swarmAccess?.onRuntimeReady?.(null);
+    }
   }
 }

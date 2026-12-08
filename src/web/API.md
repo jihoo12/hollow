@@ -63,7 +63,16 @@ Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token),
 | POST | `/api/command` | `{action, value}` | the new state object (with `message` when the command reports something) |
 | GET | `/api/ram/payload` | | Full WYSIWYG Working Memory snapshot including the exact `payload` array sent to the model |
 | GET | `/api/ram/files?q=` | | `{files: [...]}`: workspace-relative file paths for mounting Live File Slots |
-| POST | `/api/ram` | `{action, ...}` | Direct Working Memory mutation (`mount_file`, `unmount`, `toggle_slot_mute`, `toggle_slot_pin`, `upsert_note`, `mute_message`, `mute_range`, `edit_message`, `delete_message`, `promote_read`, `dedupe_reads`, `mute_bulky`, `keep_code_drop_detour`, `unmute_all`); returns updated state |
+| POST | `/api/ram` | `{action, ...}` | Direct Working Memory mutation (`mount_file`, `mount_canvas`, `refresh_canvas`, `unmount`, `toggle_slot_mute`, `toggle_slot_pin`, `upsert_note`, `mute_message`, `mute_range`, `edit_message`, `delete_message`, `promote_read`, `dedupe_reads`, `mute_bulky`, `keep_code_drop_detour`, `unmute_all`); returns updated state |
+| GET | `/api/canvas` | | `{canvas, lint}`: structured Research Canvas state and active lint issues |
+| POST | `/api/canvas/ops` | `{ops}` | Apply ordered batch of `CanvasOp` items (`add`, `update`, `evidence`, `verdict`, `resolve`, `link`, `unlink`, `merge`, `remove`, `section`, `comment`); accepts `X-Hollow-Token` (human) or scoped `X-Hollow-Canvas-Token` (worker) |
+| POST | `/api/canvas/pos` | `{positions}` | Persist UI-only card coordinates (`Record<id, {x,y} \| null>`) without bumping model rev |
+| POST | `/api/canvas/export` | `{slug?}` | Export Living Report + claims + sources to `research/<slug>.md` and `.json` |
+| GET | `/api/swarm` | | `{swarm}`: current Research Swarm workers and coordination board |
+| POST | `/api/swarm/steer` | `{id, text}` | Queue a live steering instruction for a running worker (works mid-turn) |
+| POST | `/api/swarm/kill` | `{id}` | Abort a running swarm worker (works mid-turn) |
+| POST | `/api/swarm/post` | `{text, to?, refs?}` | Post a human coordination message to the swarm board (works mid-turn or idle) |
+| POST | `/api/swarm/clear` | `{}` | Reset idle swarm workers and board |
 
 Commands (`action`, with `value` as a string): `model` (name, empty = default), `effort` (none, low,
 medium, high, xhigh, max, default), `profile` (switch), `new_profile` (copy the current profile under a new
@@ -134,6 +143,9 @@ events so far.
 | `incomplete` | `reason`, `max_steps`, `summary` | the turn hit its step limit (`max_steps`); progress and any wrap-up summary are saved |
 | `error` | `text` | the turn failed |
 | `idle` | | the turn is over: fetch `/api/state` for the saved result |
+| `ram_state` | `ram` | Working Memory (RAM) snapshot updated |
+| `canvas_op` | `rev`, `author`, `channel`, `touched`, `summary`, `canvas`, `lint` | Research Canvas updated by lead, swarm worker, delegate, or human |
+| `swarm_state` | `swarm` | Research Swarm worker status or message board updated |
 | `ui_pending` | | files in `ui/` changed while a turn is running; reload is deferred until `idle` |
 | `ui_changed` | | the files in `ui/` changed and the turn is idle (the live-reload script reloads the page) |
 

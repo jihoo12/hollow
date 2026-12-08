@@ -1166,11 +1166,15 @@ function render() {
     empty.append(suggest);
     transcript.append(empty);
     window.hollowRam?.update(state);
+    window.hollowCanvas?.update(state);
+    window.hollowSwarm?.update(state);
     updateJump();
     return;
   }
   renderMessages(messages, transcript);
   window.hollowRam?.update(state);
+  window.hollowCanvas?.update(state);
+  window.hollowSwarm?.update(state);
   updateJump();
 }
 
@@ -1369,6 +1373,19 @@ function onEvent(event) {
         state.context_tokens = event.ram.summary?.active_tokens ?? state.context_tokens;
         renderChrome();
         window.hollowRam?.update(state);
+      }
+      break;
+    case "canvas_op":
+      if (state && event.canvas) {
+        state.canvas = event.canvas;
+        if (event.lint) state.canvas_lint = event.lint;
+        window.hollowCanvas?.onOp(event, state);
+      }
+      break;
+    case "swarm_state":
+      if (state && event.swarm) {
+        state.swarm = event.swarm;
+        window.hollowSwarm?.update(state);
       }
       break;
     case "incomplete":
@@ -1856,6 +1873,8 @@ const SLASH_META = [
   { cmd: "/undo", desc: "Revert the latest profile change", instant: true },
   { cmd: "/continue", desc: "Continue an incomplete turn", instant: true },
   { cmd: "/ram", desc: "Toggle Working Memory (RAM) dock", instant: true },
+  { cmd: "/canvas", desc: "Toggle Research Canvas (Board / Report / Matrix)", instant: true },
+  { cmd: "/swarm", desc: "Toggle Research Swarm control deck", instant: true },
   { cmd: "/mount", desc: "Mount a live workspace file into RAM", insert: "/mount " },
   { cmd: "/pin", desc: "Pin a working-memory note into RAM", insert: "/pin " },
   { cmd: "/dedupe", desc: "Mute stale duplicate file reads (0 tokens)", instant: true },
@@ -1936,6 +1955,8 @@ const SLASH = {
   "/undo": () => undoProfile(),
   "/continue": (v) => continueTurn(v),
   "/ram": () => window.hollowRam?.toggleDock(),
+  "/canvas": () => window.hollowCanvas?.toggle(),
+  "/swarm": () => window.hollowSwarm?.toggle(),
   "/xray": () => window.hollowRam?.openXray(),
   "/dedupe": () => window.hollowRam?.mutate({ action: "dedupe_reads" }),
   "/mount": (v) => v ? window.hollowRam?.mutate({ action: "mount_file", path: v }) : window.hollowRam?.toggleDock(),
@@ -2044,6 +2065,23 @@ window.hollowApp = {
   isBusy: () => busy,
   refresh: load,
   icons: ICON,
+  renderMarkdown: md,
+  openWidgetModal,
+  compose: (text, { append = false } = {}) => {
+    const val = String(text ?? "");
+    input.value = append && input.value.trim() ? `${input.value.trimEnd()} ${val}` : val;
+    autosize();
+    input.focus();
+  },
+  setSidebarOpen: (open) => {
+    if (mobileQuery.matches) {
+      $("#sidebar").classList.toggle("open", Boolean(open));
+    } else {
+      if (open) delete document.documentElement.dataset.sidebar;
+      else document.documentElement.dataset.sidebar = "closed";
+    }
+    syncSidebarButton();
+  },
 };
 
 if (!token) fatal();
@@ -2053,5 +2091,7 @@ else {
 }
 </script>
 <script src="ram.js"></script>
+<script src="canvas.js"></script>
+<script src="swarm.js"></script>
 </body>
 </html>
