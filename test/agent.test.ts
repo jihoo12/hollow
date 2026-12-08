@@ -116,7 +116,7 @@ test("task: a sub-agent with a fresh context reports back; its tool calls are sh
       if (last.role === "user") return { tool_calls: [toolCall("s1", "echo found-it")] };
       return { content: "Report: found-it" };
     }
-    assert.deepEqual(names, ["bash", "context", "task", "graph"]);
+    assert.deepEqual(names, ["bash", "context", "task"]);
     if (last.role === "user") {
       return { tool_calls: [{ id: "t1", type: "function", function: { name: "task", arguments: '{"prompt": "find it"}' } }] };
     }

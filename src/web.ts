@@ -14,8 +14,6 @@ import path from "node:path";
 import { interrupt, isInterrupt } from "./abort.ts";
 import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import * as context from "./context.ts";
-import * as graph from "./graph.ts";
-import * as mission from "./mission.ts";
 import * as oauth from "./oauth.ts";
 import {
   applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName, profileUiDir,
@@ -23,9 +21,10 @@ import {
 } from "./profiles.ts";
 import {
   activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
-  runSessionGraphBuild, runSessionMission, runSessionTurn, sessionDelegates, sessionEffort, sessionModel, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, undoProfile,
 } from "./sessions.ts";
 import * as checkpoints from "./checkpoints.ts";
+import * as ram from "./ram.ts";
 import { listSessions } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -146,7 +145,6 @@ export class Hub {
   turn: string[] = [];
   confirmId: string | null = null;
   private answer: ((allow: boolean) => void) | null = null;
-  private confirmQueue: (() => void)[] = [];
 
   /** Send an event that is part of the turn (replayed to pages that connect mid-turn). */
   emit(type: string, data: Record<string, unknown> = {}): void {
@@ -177,46 +175,26 @@ export class Hub {
     return () => this.subscribers.delete(subscriber);
   }
 
-  /** Wait until a page answers (or the turn is stopped). Emits synchronously when idle, queues concurrent callers FIFO. */
+  /** Wait until a page answers (or the turn is stopped). */
   askConfirm(signal?: AbortSignal, task: string | null = null): Promise<boolean> {
-    const startNow = (): Promise<boolean> => {
-      if (signal?.aborted) return Promise.reject(signal.reason);
-      const id = crypto.randomBytes(8).toString("hex");
-      this.confirmId = id;
-      this.emit("confirm", task === null ? { id } : { id, task });
-      return new Promise<boolean>((resolve, reject) => {
-        const onAbort = () => {
-          this.answer = null;
-          reject(signal?.reason);
-        };
-        this.answer = (allow) => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve(allow);
-        };
-        if (signal?.aborted) return onAbort();
-        signal?.addEventListener("abort", onAbort, { once: true });
-      }).finally(() => {
-        this.confirmId = null;
-        this.emit("confirmed", { id });
-        const next = this.confirmQueue.shift();
-        next?.();
-      });
-    };
-    if (this.confirmId === null) return startNow();
-    return new Promise<void>((resolve, reject) => {
+    const id = crypto.randomBytes(8).toString("hex");
+    this.confirmId = id;
+    this.emit("confirm", task === null ? { id } : { id, task });
+    return new Promise<boolean>((resolve, reject) => {
       const onAbort = () => {
-        const idx = this.confirmQueue.indexOf(wake);
-        if (idx >= 0) this.confirmQueue.splice(idx, 1);
+        this.answer = null;
         reject(signal?.reason);
       };
-      const wake = () => {
+      this.answer = (allow) => {
         signal?.removeEventListener("abort", onAbort);
-        resolve();
+        resolve(allow);
       };
-      if (signal?.aborted) return reject(signal.reason);
+      if (signal?.aborted) return onAbort();
       signal?.addEventListener("abort", onAbort, { once: true });
-      this.confirmQueue.push(wake);
-    }).then(() => startNow());
+    }).finally(() => {
+      this.confirmId = null;
+      this.emit("confirmed", { id });
+    });
   }
 
   answerConfirm(id: string, allow: boolean): boolean {
@@ -293,7 +271,7 @@ export function sessionSummary(session: Session): Record<string, unknown> {
 /** What the page shows of a stored message: no opaque reasoning items, plus its index in the session. */
 export function visibleMessage(message: Message, index?: number): Record<string, unknown> {
   const shown: Record<string, unknown> = {};
-  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity", "subagent"]) {
+  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity", "subagent", "muted", "mute_reason"]) {
     if (key in message) shown[key] = message[key];
   }
   if (index !== undefined) shown.index = index;
@@ -394,7 +372,6 @@ export class WebApp {
   private uiSignature = "";
   private uiPending = false;
   private poller: NodeJS.Timeout | undefined;
-  activeMission: mission.MissionState | null = null;
 
   constructor(args: Args, credentials: oauth.Credentials | null, session: Session) {
     this.args = args;
@@ -409,6 +386,7 @@ export class WebApp {
     const { args, session } = this;
     const current = profileName(args, session);
     const profiles = listProfiles(args.profilesDir);
+    const ramSnap = ram.inspectRam(session, process.cwd(), false);
     return {
       session: { id: session.id, saved: session.updated_at !== null },
       model: sessionModel(args, this.authMode, session),
@@ -419,8 +397,9 @@ export class WebApp {
       ui: this.uiMode(),
       auth_mode: this.authMode,
       confirm: args.confirm,
-      context_tokens: context.estimateTokens(session.messages),
+      context_tokens: ramSnap.summary.active_tokens,
       context_warn: contextWarn(args, session),
+      ram: ramSnap,
       messages: session.messages
         .map((message, index) => visibleMessage(message, index))
         .filter((message) => message.role !== "system"),
@@ -428,20 +407,7 @@ export class WebApp {
       busy: this.busy,
       pending_confirm: this.hub.confirmId,
       delegates: sessionDelegates(args, session),
-      graph: this.currentGraph(),
-      mission: this.activeMission,
     };
-  }
-
-  /** Load and refresh the workspace Architecture DAG, or null if none exists. */
-  currentGraph(): graph.Graph | null {
-    try {
-      const g = graph.loadGraph(process.cwd());
-      if (g) graph.refreshGraphState(g, process.cwd());
-      return g;
-    } catch {
-      return null;
-    }
   }
 
   /** Models and efforts the account offers (OAuth only; may need the network). */
@@ -547,7 +513,7 @@ export class WebApp {
         runSessionTurn(this.args, this.session, this.credentials, text, signal, {
           from: from ?? undefined,
           onProfileChange: (files) => this.hub.emit("profile_changed", { files }),
-          onGraphChange: (g, event) => this.hub.broadcast("graph_state", { graph: g, event }),
+          onRamChange: (snapshot) => this.hub.broadcast("ram_state", { ram: snapshot }),
         }),
       );
     } catch (error) {
@@ -568,138 +534,6 @@ export class WebApp {
     if (!this.controller || this.controller.signal.aborted) return false;
     interrupt(this.controller);
     return true;
-  }
-
-  /** Start an autonomous Autopilot mission (Plan -> Execute -> Verify -> Review -> Auto-Repair). */
-  startMission(goal: string, options: { reviewer?: "auto" | "hollow" | "claude" | "agy"; maxRounds?: number } = {}): void {
-    const clean = goal.trim();
-    if (!clean) throw new Error("Empty mission goal.");
-    if (this.busy) throw new Busy();
-    this.busy = true;
-    this.controller = new AbortController();
-    this.running = this.runMissionTask(clean, this.controller.signal, options);
-  }
-
-  private async runMissionTask(
-    goal: string,
-    signal: AbortSignal,
-    options: { reviewer?: "auto" | "hollow" | "claude" | "agy"; maxRounds?: number },
-  ): Promise<void> {
-    this.hub.startTurn(`[autopilot] ${goal}`);
-    try {
-      const result = await ui.use(new WebFrontend(this.hub), () =>
-        runSessionMission(this.args, this.session, this.credentials, goal, {
-          reviewer: options.reviewer,
-          maxRounds: options.maxRounds,
-          signal,
-          onUpdate: (m) => {
-            this.activeMission = m;
-            this.hub.emit("mission_state", { mission: m });
-          },
-          onGraphChange: (g, event) => this.hub.broadcast("graph_state", { graph: g, event }),
-        }),
-      );
-      this.activeMission = result;
-      this.hub.emit("message", { text: result.final_report });
-    } catch (error) {
-      if (!isInterrupt(error)) this.hub.emit("error", { text: errorText(error) });
-    } finally {
-      this.busy = false;
-      this.controller = null;
-      this.hub.endTurn();
-      this.checkUi();
-    }
-  }
-
-  /** Start an asynchronous incremental DAG build (cancellable via Stop). */
-  startGraphBuild(options: { target?: string | null; instruction?: string; cascade?: boolean; force?: boolean } = {}): void {
-    if (this.busy) throw new Busy();
-    const g = graph.loadGraph(process.cwd());
-    if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
-    if (options.target && !graph.nodeMap(g).has(options.target)) {
-      throw new Error(`Unknown graph node '${options.target}'.`);
-    }
-    this.busy = true;
-    this.controller = new AbortController();
-    this.running = this.runGraphBuildTask(this.controller.signal, options);
-  }
-
-  private async runGraphBuildTask(
-    signal: AbortSignal,
-    options: { target?: string | null; instruction?: string; cascade?: boolean; force?: boolean },
-  ): Promise<void> {
-    const label = options.target
-      ? `[graph build] ${options.target}${options.instruction ? `: ${options.instruction}` : ""}`
-      : "[graph build] all stale nodes";
-    this.hub.startTurn(label);
-    try {
-      const report = await ui.use(new WebFrontend(this.hub), () =>
-        runSessionGraphBuild(this.args, this.session, this.credentials, {
-          ...options,
-          signal,
-          onChange: (g, event) => {
-            this.hub.broadcast("graph_state", { graph: g, event });
-            if (event?.node && event.kind !== "state") {
-              this.hub.emit("notice", { text: `graph[${event.node}]: ${event.detail ?? event.status ?? event.kind}` });
-            }
-          },
-        }),
-      );
-      this.hub.emit("notice", { text: `graph build complete — ${report.summary}` });
-      this.hub.broadcast("graph_state", { graph: this.currentGraph(), report });
-    } catch (error) {
-      if (!isInterrupt(error)) this.hub.emit("error", { text: errorText(error) });
-      this.hub.broadcast("graph_state", { graph: this.currentGraph() });
-    } finally {
-      this.busy = false;
-      this.controller = null;
-      this.hub.endTurn();
-      this.checkUi();
-    }
-  }
-
-  /** Deterministically verify one or all DAG nodes (0 tokens). */
-  async verifyGraphAction(target: string | null = null): Promise<Record<string, unknown>> {
-    if (this.busy) throw new Busy();
-    const g = graph.loadGraph(process.cwd());
-    if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
-    this.busy = true;
-    try {
-      const results = await graph.verifyGraph(g, process.cwd(), {
-        target,
-        timeout: this.args.timeout,
-        confirm: this.args.confirm,
-        onChange: (updated, event) => this.hub.broadcast("graph_state", { graph: updated, event }),
-      });
-      this.hub.broadcast("graph_state", { graph: g });
-      return { graph: g, results };
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  /** Update or add a single node in .hollow/graph.json directly from the Board UI. */
-  async upsertGraphNode(input: graph.NodeInput): Promise<Record<string, unknown>> {
-    if (this.busy) throw new Busy();
-    const g = graph.loadGraph(process.cwd());
-    if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
-    this.busy = true;
-    try {
-      const id = String(input.id ?? "").trim().toLowerCase();
-      const idx = g.nodes.findIndex((n) => n.id === id);
-      const updated = graph.normalizeNode(input, idx >= 0 ? g.nodes[idx] : undefined);
-      const nextNodes = [...g.nodes];
-      if (idx >= 0) nextNodes[idx] = updated;
-      else nextNodes.push(updated);
-      graph.validateGraph({ ...g, nodes: nextNodes });
-      g.nodes = nextNodes;
-      graph.refreshGraphState(g, process.cwd());
-      await graph.saveGraph(g, process.cwd());
-      this.hub.broadcast("graph_state", { graph: g });
-      return { graph: g };
-    } finally {
-      this.busy = false;
-    }
   }
 
   // ---- commands ---------------------------------------------------------------------------------
@@ -759,7 +593,135 @@ export class WebApp {
 
   private async clear(): Promise<void> {
     const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
+    this.session.slots = [];
+    delete this.session.cache_state;
     await replaceMessages(this.args, this.session, this.authMode, initial);
+  }
+
+  /** Direct WYSIWYG Working Memory (RAM) mutations from the browser workbench. */
+  async mutateRam(data: Record<string, unknown>): Promise<string | void> {
+    if (this.busy) throw new Busy();
+    const action = String(data.action ?? "");
+    const cwd = process.cwd();
+    const slots = ram.ensureSlots(this.session);
+    const messages = this.session.messages;
+    let feedback: string | undefined;
+
+    this.busy = true;
+    try {
+      switch (action) {
+        case "mount_file": {
+          const filePath = String(data.path ?? "").trim();
+          const startLine = typeof data.start_line === "number" && Number.isInteger(data.start_line) ? data.start_line : undefined;
+          const endLine = typeof data.end_line === "number" && Number.isInteger(data.end_line) ? data.end_line : undefined;
+          const pinned = Boolean(data.pinned);
+          const slot = ram.mountFileSlot(slots, filePath, cwd, { startLine, endLine, pinned });
+          const deduped = ram.dedupeStaleReads(messages, slots, cwd);
+          feedback = deduped.mutedCount
+            ? `Mounted ${slot.path} · muted ${deduped.mutedCount} stale read(s) (-${deduped.savedTokens.toLocaleString("en-US")} tok)`
+            : `Mounted live file ${slot.path}`;
+          break;
+        }
+        case "unmount": {
+          const removed = ram.unmountSlot(slots, String(data.id ?? data.path ?? ""));
+          if (!removed) throw new Error("Slot not found.");
+          feedback = `Removed ${removed.path ?? removed.title} from RAM`;
+          break;
+        }
+        case "toggle_slot_mute": {
+          const slot = slots.find((s) => s.id === String(data.id ?? ""));
+          if (!slot) throw new Error("Slot not found.");
+          slot.muted = data.muted === undefined ? !slot.muted : Boolean(data.muted);
+          feedback = `${slot.muted ? "Muted" : "Active"}: ${slot.path ?? slot.title}`;
+          break;
+        }
+        case "toggle_slot_pin": {
+          const slot = slots.find((s) => s.id === String(data.id ?? ""));
+          if (!slot) throw new Error("Slot not found.");
+          slot.pinned = data.pinned === undefined ? !slot.pinned : Boolean(data.pinned);
+          feedback = `${slot.path ?? slot.title} → ${slot.pinned ? "pinned prefix" : "live frontier"}`;
+          break;
+        }
+        case "upsert_note": {
+          const slot = ram.upsertNoteSlot(slots, {
+            id: typeof data.id === "string" && data.id ? data.id : undefined,
+            title: String(data.title ?? "Note"),
+            content: String(data.content ?? ""),
+            pinned: data.pinned === undefined ? true : Boolean(data.pinned),
+          });
+          feedback = `Saved note "${slot.title}"`;
+          break;
+        }
+        case "mute_message": {
+          const index = Number(data.index);
+          const muted = Boolean(data.muted);
+          ram.setMessageMuted(messages, index, muted, typeof data.reason === "string" ? data.reason : undefined);
+          feedback = `${muted ? "Muted" : "Restored"} block #${index}`;
+          break;
+        }
+        case "mute_range": {
+          const start = Number(data.start);
+          const end = Number(data.end);
+          const muted = Boolean(data.muted);
+          const count = ram.setRangeMuted(messages, start, end, muted);
+          feedback = `${muted ? "Muted" : "Restored"} ${count} block(s)`;
+          break;
+        }
+        case "edit_message": {
+          const index = Number(data.index);
+          if (typeof data.content !== "string") throw new Error("'content' must be a string.");
+          ram.editMessageInPlace(messages, index, data.content);
+          feedback = `Updated block #${index} in RAM`;
+          break;
+        }
+        case "delete_message": {
+          const index = Number(data.index);
+          const removed = ram.deleteMessageSafe(messages, index);
+          feedback = `Removed ${removed} block(s) from RAM`;
+          break;
+        }
+        case "promote_read": {
+          const index = Number(data.index);
+          const res = ram.promoteReadToSlot(messages, slots, index, cwd);
+          feedback = `Mounted ${res.slot.path} live · muted ${res.mutedReads} static read(s) (-${res.savedTokens.toLocaleString("en-US")} tok)`;
+          break;
+        }
+        case "dedupe_reads": {
+          const res = ram.dedupeStaleReads(messages, slots, cwd);
+          feedback = res.mutedCount
+            ? `Deduped ${res.mutedCount} stale read(s) (-${res.savedTokens.toLocaleString("en-US")} tok)`
+            : "No stale duplicate reads";
+          break;
+        }
+        case "mute_bulky": {
+          const minTokens = typeof data.min_tokens === "number" && data.min_tokens > 0 ? data.min_tokens : 1500;
+          const res = ram.muteBulkyTools(messages, minTokens);
+          feedback = res.mutedCount
+            ? `Muted ${res.mutedCount} bulky tool output(s) (-${res.savedTokens.toLocaleString("en-US")} tok)`
+            : "No bulky tool outputs to mute";
+          break;
+        }
+        case "keep_code_drop_detour": {
+          const start = Number(data.start);
+          const end = Number(data.end);
+          const res = ram.keepCodeDropDetour(messages, slots, start, end, cwd, typeof data.title === "string" ? data.title : undefined);
+          feedback = `Kept workspace code · muted ${res.mutedCount} detour block(s) (-${res.savedTokens.toLocaleString("en-US")} tok)`;
+          break;
+        }
+        case "unmute_all": {
+          const count = ram.unmuteAll(messages);
+          feedback = count ? `Restored ${count} muted block(s)` : "Nothing muted";
+          break;
+        }
+        default:
+          throw new Error(`Unknown RAM action '${action}'.`);
+      }
+      await replaceMessages(this.args, this.session, this.authMode, messages);
+    } finally {
+      this.busy = false;
+    }
+    this.hub.broadcast("ram_state", { ram: ram.inspectRam(this.session, cwd, false) });
+    return feedback;
   }
 
   // ---- server -----------------------------------------------------------------------------------
@@ -850,17 +812,15 @@ export class WebApp {
         if (pathname === "/api/options") return json(response, 200, await this.options());
         if (pathname === "/api/events") return this.events(request, response);
         if (pathname === "/api/profile_diff") return json(response, 200, this.profileDiff());
-        if (pathname === "/api/graph") return json(response, 200, { graph: this.currentGraph() });
+        if (pathname === "/api/ram/payload") return json(response, 200, ram.inspectRam(this.session, process.cwd(), true));
+        if (pathname === "/api/ram/files") {
+          const q = new URL(request.url ?? "/", "http://localhost").searchParams.get("q") ?? "";
+          return json(response, 200, { files: ram.listWorkspaceFiles(process.cwd(), q) });
+        }
       } else if (method === "POST") {
         const data = await readBody(request);
         if (pathname === "/api/send") {
           this.send(String(data.text ?? ""));
-          return json(response, 202, { ok: true });
-        }
-        if (pathname === "/api/mission") {
-          const rev = data.reviewer === "hollow" || data.reviewer === "claude" || data.reviewer === "agy" ? data.reviewer : "auto";
-          const maxRounds = typeof data.max_rounds === "number" && Number.isInteger(data.max_rounds) ? data.max_rounds : undefined;
-          this.startMission(String(data.goal ?? data.text ?? ""), { reviewer: rev, maxRounds });
           return json(response, 202, { ok: true });
         }
         if (pathname === "/api/edit") {
@@ -876,22 +836,9 @@ export class WebApp {
           const message = await this.command(String(data.action ?? ""), String(data.value ?? ""));
           return json(response, 200, message ? { ...this.state(), message } : this.state());
         }
-        if (pathname === "/api/graph/build") {
-          this.startGraphBuild({
-            target: typeof data.id === "string" && data.id.trim() ? data.id.trim().toLowerCase() : null,
-            instruction: typeof data.instruction === "string" ? data.instruction : undefined,
-            cascade: typeof data.cascade === "boolean" ? data.cascade : undefined,
-            force: Boolean(data.force),
-          });
-          return json(response, 202, { ok: true });
-        }
-        if (pathname === "/api/graph/verify") {
-          const target = typeof data.id === "string" && data.id.trim() ? data.id.trim().toLowerCase() : null;
-          return json(response, 200, await this.verifyGraphAction(target));
-        }
-        if (pathname === "/api/graph/node") {
-          if (!isRecord(data.node)) throw new BadRequest("Expected 'node' object.");
-          return json(response, 200, await this.upsertGraphNode(data.node as unknown as graph.NodeInput));
+        if (pathname === "/api/ram") {
+          const message = await this.mutateRam(data);
+          return json(response, 200, message ? { ...this.state(), message } : this.state());
         }
       }
     } catch (error) {

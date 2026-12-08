@@ -74,7 +74,7 @@ test("the API needs the token and a local Host header", async (t) => {
 test("a turn streams events and saves the session", async (t) => {
   const { app, request } = await setup(t);
   fakeChat(t, (messages, options) => {
-    if (messages.at(-1)!.role === "user") return { content: null, tool_calls: [toolCall("c1", "sleep 0.05 && echo hi")] };
+    if (messages.at(-1)!.role === "user") return { content: null, tool_calls: [toolCall("c1")] };
     options.onText!("done");
     return { content: "done" };
   });

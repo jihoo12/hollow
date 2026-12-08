@@ -7,7 +7,6 @@ import { test, type TestContext } from "node:test";
 import * as cli from "../src/cli.ts";
 import * as agent from "../src/agent.ts";
 import * as context from "../src/context.ts";
-import * as graph from "../src/graph.ts";
 import * as llm from "../src/llm.ts";
 import * as oauth from "../src/oauth.ts";
 import * as sessions from "../src/sessions.ts";
@@ -59,7 +58,7 @@ test("a custom chat endpoint uses the chat request, not OAuth", async (t) => {
   assert.equal(request.url, "/v1/chat/completions");
   assert.equal(request.headers.authorization, "Bearer api-token");
   assert.deepEqual(JSON.parse(request.body), {
-    model: llm.DEFAULT_MODEL, tools: [...tools.TOOLS, context.SPEC, agent.TASK_SPEC, graph.GRAPH_SPEC], stream: true,
+    model: llm.DEFAULT_MODEL, tools: [...tools.TOOLS, context.SPEC, agent.TASK_SPEC], stream: true,
     stream_options: { include_usage: true },
     messages: [{ role: "user", content: "hi" }],
   });

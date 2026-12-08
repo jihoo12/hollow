@@ -16,7 +16,8 @@ src/
   ui.ts        # 턴 출력이 가는 곳: 터미널 또는 웹 UI
   sessions.ts  # 세션의 모델/추론 강도/프로필 결정, 턴 실행
   agent.ts     # 에이전트 루프 (모델 호출 → 도구 실행 반복)
-  context.ts   # AI가 자기 컨텍스트를 고치는 context 도구
+  context.ts   # AI와 사용자가 함께 다루는 context / Working Memory(RAM) 도구
+  ram.ts       # Live File Slots, Pinned Notes, 0토큰 뮤트/중복제거, 프롬프트 캐시 경계 추적
   checkpoints.ts # 턴마다 프로필 스냅숏, /diff와 /undo
   evals.ts     # --eval: 과제 파일로 프로필 평가
   delegates.ts # hollow의 task 도구가 호출하는 외부 CLI 위임 에이전트(claude·agy)
@@ -126,15 +127,17 @@ hollow --eval evals --profile default,research --repeat 3 --concurrency 4
 - 설정은 프로필의 `config.json`에 적습니다: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. `readonly: true`로 위임할 때는 `claude`에 `--permission-mode plan`, `agy`에 `--mode plan --sandbox`를 전달합니다.
 - `/agents`는 위임 가능한 에이전트 설치 상태와 설정을 보여 줍니다.
 
-## 컨텍스트 관리 (AI가 직접)
+## 컨텍스트와 Working Memory (RAM) — WYSIWYG 직접 조작
 
-하네스는 대화를 자동으로 자르거나 요약하지 않습니다. 대신 모델에게 내장 `context` 도구를 주고 컨텍스트 관리를 맡깁니다.
+하네스는 대화를 몰래 자르거나 자동 요약하지 않습니다. 대신 **모델의 작업기억(RAM) 자체를 사람과 AI가 투명하게 공유하고 직접 편집**합니다.
 
-- `list`: 메시지별 번호, 역할, 크기, 미리보기와 전체 토큰 추정치(한글 등 비ASCII 문자 보정)
-- `show`: 메시지 하나를 전체 표시
-- `set`: 메시지 하나의 내용을 다시 쓰기 (예: 큰 도구 출력을 필요한 요점만 남기기)
-- `replace`: 연속된 메시지 범위를 요약 노트 하나로 바꾸거나, 내용 없이 지우기
-- `batch`: 겹치지 않는 여러 `set`·`replace` 편집을 높은 인덱스부터 원자적으로 한 번에 적용(인덱스 밀림 방지 및 프롬프트 캐시 보존에 유리)
+- **Live File Slots (살아있는 파일 슬롯):** 파일을 RAM에 마운트해 두면 매 요청 직전 디스크에서 최신 내용을 그대로 읽어 주입합니다. 같은 파일을 여러 번 `read`해 낡은 사본이 쌓이는 대신, 탭 닫듯 언마운트하면 0토큰으로 즉시 빠집니다. 웹 UI의 RAM 독(`Ctrl/⌘J`)이나 REPL `/mount <path> [start-end]`로 마운트할 수 있고, 모델도 `context(action="mount", path="...")`로 직접 마운트합니다.
+- **Pinned Notes:** 목표·제약·설계 결정을 캐시 프리픽스에 고정해 두는 인라인 편집 카드입니다(`/pin`, `context(action="pin", ...)`).
+- **0토큰 직접 조작 & 프롬프트 캐시 경계(Cache Frontier):**
+  - 웹 UI 상단의 **RAM Flamebar**가 모델 머릿속의 모든 블록 무게와 **실제 캐시 히트 경계(`⚡ Prompt Cache Frontier`)**를 해시 프리픽스 단위로 실시간 표시합니다.
+  - 각 블록에서 **Mute / Restore**(0토큰·가역적 제외, 도구 호출/결과 쌍 자동 유지), **Edit RAM**(대화 흐름을 깨지 않고 제자리 WYSIWYG 수정), **`read` 결과 → Live File 승격**, **Dedupe stale reads**(중복 읽기 자동 뮤트), **Keep code, drop detour**(디스크 코드 변경은 남기고 삽질 구간만 뮤트 + `git diff` 체크포인트 고정), **X-Ray**(모델에 전송되는 정확한 API 페이로드 확인)를 바로 쓸 수 있습니다.
+- **`context` 도구:** 모델도 `list`, `show`, `set`, `replace`, `batch` 외에 `ram`, `mount`, `unmount`, `pin`, `unpin`, `mute`, `unmute`, `dedupe`를 직접 호출할 수 있습니다.
+- **REPL 명령:** `/ram`, `/mount`, `/unmount`, `/pin`, `/mute`, `/unmute`, `/dedupe`, `/context`.
 
 `task` 도구도 있습니다. 모델이 독립적인 일(넓은 검색, 코드에 대한 질문, 명확한 변경)을 서브에이전트에게 맡기면, 서브에이전트는 빈 컨텍스트로 시작해 `task`를 뺀 같은 도구로 일합니다. 한 스텝에 여러 `readonly: true` `task`를 호출하면 병렬로 실행되며(파일 수정 가능한 작업은 충돌 방지를 위해 순차 실행), `hollow` 서브에이전트는 `effort` 인자나 `config.json`의 `"subagent": {"model", "effort"}`로 추론 강도와 모델을 따로 배분할 수 있습니다. 대화에는 서브에이전트의 최종 보고만 들어오지만, 사용자는 서브에이전트가 일하는 모습을 볼 수 있습니다. 웹 UI에서는 `task` 호출 안에서 서브에이전트의 글과 도구 호출이 실시간으로 나오고(실행 중엔 펼쳐짐), 그 작업이 세션에 저장되어 새로고침 후에도 남습니다. 터미널에서는 `┌─ task:`와 `└─ task done` 사이에 보입니다. claude가 자기 Task 도구로 띄운 서브에이전트도 똑같이 보입니다. `--confirm`과 Stop도 그대로 적용됩니다.
 

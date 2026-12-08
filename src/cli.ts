@@ -4,13 +4,11 @@ import fs from "node:fs";
 
 import { interrupt, isInterrupt } from "./abort.ts";
 import * as agent from "./agent.ts";
-import * as graph from "./graph.ts";
 import * as oauth from "./oauth.ts";
 import { DEFAULT_PROFILES_DIR, expandHome } from "./profiles.ts";
 import { Repl } from "./repl.ts";
 import {
-  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, runSessionGraphBuild, runSessionMission,
-  runSessionTurn, showSessionId,
+  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, runSessionTurn, showSessionId,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -101,13 +99,6 @@ const OPTIONS: Option[] = [
   { flags: ["--resume"], key: "resume", kind: "optional", exclusive: true, help: "Resume by ID, unique prefix, or latest" },
   { flags: ["--continue", "-c"], key: "resume", kind: "flag", value: "", exclusive: true, help: "Resume the latest session" },
   { flags: ["--sessions"], key: "sessions", kind: "flag", exclusive: true, help: "List saved sessions and exit" },
-  { flags: ["--graph"], key: "graph", kind: "flag", exclusive: true, help: "Show the workspace Architecture DAG status and exit" },
-  { flags: ["--build"], key: "build", kind: "optional", exclusive: true, help: "Incrementally build stale/pending DAG nodes (optional target node ID)" },
-  { flags: ["--verify"], key: "verify", kind: "optional", exclusive: true, help: "Deterministically verify DAG nodes at 0 tokens (optional target node ID)" },
-  { flags: ["--force"], key: "force", kind: "flag", help: "With --build, rebuild even already-green target nodes" },
-  { flags: ["--auto", "--mission"], key: "auto", kind: "flag", help: "Autopilot mode: Plan -> Execute -> Verify -> Independent Review -> Auto-Repair" },
-  { flags: ["--reviewer"], key: "reviewer", kind: "choice", choices: ["auto", "hollow", "claude", "agy"], help: "With --auto, independent reviewer (default: auto)" },
-  { flags: ["--max-rounds"], key: "maxRounds", kind: "int", help: "With --auto, max verify/review/repair rounds (default 3)" },
   {
     flags: ["--eval"], key: "eval", kind: "string", exclusive: true,
     help: "Run the task files in this folder and report how the profile does (--profile a,b compares several)",
@@ -172,13 +163,6 @@ export function defaultArgs(): Args {
     noBrowser: false,
     resume: null,
     sessions: false,
-    graph: false,
-    build: null,
-    verify: null,
-    force: false,
-    auto: false,
-    reviewer: "auto",
-    maxRounds: 3,
     eval: null,
     repeat: 1,
     concurrency: envInt("HOLLOW_EVAL_CONCURRENCY") ?? 1,
@@ -328,69 +312,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       printSessions(args.sessionsDir);
       return 0;
     }
-    if (args.graph) {
-      const g = graph.loadGraph(process.cwd());
-      if (g) await graph.saveGraph(g, process.cwd());
-      print(graph.formatGraphStatus(g, process.cwd()));
-      return 0;
-    }
-    if (args.verify !== null) {
-      const g = graph.loadGraph(process.cwd());
-      if (!g) throw new Error(`No architecture graph found at ${graph.GRAPH_FILE}.`);
-      const controller = new AbortController();
-      const onSigint = () => (controller.signal.aborted ? process.exit(130) : interrupt(controller));
-      process.on("SIGINT", onSigint);
-      try {
-        const results = await graph.verifyGraph(g, process.cwd(), {
-          target: args.verify || null,
-          timeout: args.timeout,
-          signal: controller.signal,
-        });
-        for (const r of results) {
-          print(`${r.passed ? "PASS" : "FAIL"}  ${r.id}${r.contractChanged ? " (contract changed -> downstream stale)" : ""}`);
-          if (!r.passed && r.output) eprint(r.output.slice(-600));
-        }
-        print(`\n${graph.formatGraphStatus(g, process.cwd())}`);
-        return results.every((r) => r.passed) ? 0 : 1;
-      } finally {
-        process.off("SIGINT", onSigint);
-      }
-    }
-    if (args.build !== null) {
-      normalizeEffort(args.effort);
-      const credentials = selectCredentials(args);
-      const session = await activateSession(args, authModeOf(credentials), null);
-      const controller = new AbortController();
-      const onSigint = () => (controller.signal.aborted ? process.exit(130) : interrupt(controller));
-      process.on("SIGINT", onSigint);
-      try {
-        const stats = agent.newStats();
-        const report = await runSessionGraphBuild(args, session, credentials, {
-          target: args.build || null,
-          instruction: args.prompt.join(" ").trim() || undefined,
-          force: args.force,
-          signal: controller.signal,
-          stats,
-          onChange: (_g, event) => {
-            if (!event?.node) return;
-            if (event.kind === "node_cached") eprint(`[graph] ● ${event.node}: cached (0 tokens)`);
-            else if (event.kind === "node_start") eprint(`[graph] ◉ ${event.node}: building...`);
-            else if (event.kind === "node_verify") eprint(`[graph] ◎ ${event.node}: verifying...`);
-            else if (event.kind === "node_escalated") eprint(`[graph] ▲ ${event.node}: escalated ${event.detail ?? ""}`);
-            else if (event.kind === "node_done") eprint(`[graph] ${event.status === "green" ? "●" : "✖"} ${event.node}: ${event.detail ?? event.status}`);
-          },
-        });
-        print(`\n${report.summary}`);
-        if (stats.steps > 0) {
-          const cachePct = stats.inputTokens > 0 ? `${Math.round((stats.cachedTokens / stats.inputTokens) * 100)}%` : "-";
-          eprint(`[graph stats] steps=${stats.steps} tools=${stats.toolCalls} in=${stats.inputTokens.toLocaleString("en-US")} (cache ${cachePct}) out=${stats.outputTokens.toLocaleString("en-US")}`);
-        }
-        print(`\n${graph.formatGraphStatus(graph.loadGraph(process.cwd()), process.cwd())}`);
-        return report.failed.length || report.escalated.length ? 1 : 0;
-      } finally {
-        process.off("SIGINT", onSigint);
-      }
-    }
 
     normalizeEffort(args.effort);
     if (args.eval !== null) {
@@ -406,23 +327,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const session = await activateSession(args, authModeOf(credentials), args.resume);
     shell = args.web ? new WebApp(args, credentials, session) : new Repl(args, credentials, session);
     showSessionId(shell.session);
-    if (prompt.trim()) {
-      if (args.auto) {
-        const controller = new AbortController();
-        const onSigint = () => (controller.signal.aborted ? process.exit(130) : interrupt(controller));
-        process.on("SIGINT", onSigint);
-        try {
-          const result = await runSessionMission(args, shell.session, credentials, prompt, { signal: controller.signal });
-          print(`\n${result.final_report}`);
-          return result.phase === "done" ? 0 : 1;
-        } finally {
-          process.off("SIGINT", onSigint);
-        }
-      }
-      await runOnce(args, shell, credentials, prompt);
-    } else {
-      await shell.run();
-    }
+    if (prompt.trim()) await runOnce(args, shell, credentials, prompt);
+    else await shell.run();
     return 0;
   } catch (error) {
     if (isInterrupt(error)) {

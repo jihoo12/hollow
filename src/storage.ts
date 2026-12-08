@@ -122,6 +122,7 @@ export async function saveSession(
   messages: Message[],
   effort: string | null = null,
   profile: string | null = null,
+  extra?: Partial<Pick<Session, "slots" | "cache_state">>,
 ): Promise<void> {
   const file = path.join(directory, `${session.id}.json`);
   await withFileLock(file, () => {
@@ -134,7 +135,7 @@ export async function saveSession(
     if (current !== session.updated_at) {
       throw new Error(`Session ${session.id} changed on disk. Resume it again before saving.`);
     }
-    const updated: Session = { ...session, model, auth_mode: authMode, updated_at: utcNow(), messages };
+    const updated: Session = { ...session, ...(extra ?? {}), model, auth_mode: authMode, updated_at: utcNow(), messages };
     if (effort === null) delete updated.effort;
     else updated.effort = effort;
     if (profile !== null) updated.profile = profile;

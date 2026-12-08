@@ -23,7 +23,29 @@ export interface Message {
   speaker?: string; // which delegate wrote a sub-agent message (or legacy group-chat message)
   activity?: ToolActivity[]; // what a delegated external agent's tools did while it wrote this message
   subagent?: Message[]; // on a task's tool message: what the sub-agent did, for display
+  muted?: boolean; // excluded from model payload while staying visible (and reversible) in RAM UI
+  mute_reason?: string; // optional short note explaining why this block was muted (e.g. live slot pointer)
   [key: string]: unknown;
+}
+
+export interface RamSlot {
+  id: string;
+  kind: "file" | "note";
+  title: string;
+  path?: string;
+  start_line?: number;
+  end_line?: number;
+  content?: string;
+  pinned?: boolean;
+  muted?: boolean;
+  updated_at: string;
+}
+
+export interface CacheState {
+  hashes: string[];
+  cached_tokens: number;
+  input_tokens: number;
+  updated_at: string;
 }
 
 /** One tool call another agent made, kept for display. */
@@ -61,6 +83,8 @@ export interface Session {
   created_at: string;
   updated_at: string | null;
   messages: Message[];
+  slots?: RamSlot[];
+  cache_state?: CacheState;
   effort?: string;
   profile?: string;
   [key: string]: unknown;
@@ -102,13 +126,6 @@ export interface Args {
   noBrowser: boolean;
   resume: string | null; // null: new session, "": latest, else an ID or prefix
   sessions: boolean;
-  graph: boolean;
-  build: string | null; // null: not building, "": build all stale/pending, else target node ID
-  verify: string | null; // null: not verifying, "": verify all, else target node ID
-  force: boolean;
-  auto: boolean; // autonomous mission mode: Plan -> Execute -> Verify -> Review -> Repair
-  reviewer: "auto" | "hollow" | "claude" | "agy";
-  maxRounds: number;
   eval: string | null; // a folder of task files
   repeat: number;
   concurrency: number;

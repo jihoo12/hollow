@@ -3,12 +3,12 @@
 import { isInterrupt } from "./abort.ts";
 import * as context from "./context.ts";
 import { isExternalAgent, runDelegateTask, type AgentConfig, type ExternalAgent } from "./delegates.ts";
-import * as graph from "./graph.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import type { PromptFn } from "./profiles.ts";
+import * as ram from "./ram.ts";
 import * as tools from "./tools.ts";
-import type { Handlers, Message, TokenUsage, ToolArgs, ToolCall, ToolSpec } from "./types.ts";
+import type { CacheState, Handlers, Message, RamSlot, TokenUsage, ToolArgs, ToolCall, ToolSpec } from "./types.ts";
 import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 
@@ -42,15 +42,11 @@ export const providers = {
 };
 
 /**
- * The conversation as the model receives it, with display-only fields stripped.
+ * The conversation as the model receives it, with display-only fields stripped and muted blocks excluded.
  * Legacy group-chat messages with another speaker are still mapped cleanly if resumed from disk.
  */
-export function modelView(messages: Message[]): Message[] {
-  return messages.map((message) => {
-    const { speaker, activity: _activity, subagent: _subagent, draft: _draft, ...rest } = message;
-    if (speaker && speaker !== "hollow") return { role: "user", content: `[${speaker}]: ${message.content ?? ""}` };
-    return rest;
-  });
+export function modelView(messages: Message[], slots: RamSlot[] = [], cwd: string = process.cwd()): Message[] {
+  return ram.composeModelView(messages, slots, cwd).payload;
 }
 
 export function buildInitialMessages(systemPrompt: string): Message[] {
@@ -250,6 +246,13 @@ export interface DelegateAccess {
   config: (name: ExternalAgent) => AgentConfig;
 }
 
+export interface RamTurnAccess {
+  slots: RamSlot[];
+  getCacheState?: () => CacheState | null | undefined;
+  onCacheUpdate?: (state: CacheState) => void;
+  onRamChange?: () => void;
+}
+
 export interface TurnOptions {
   baseUrl: string;
   apiKey: string;
@@ -277,8 +280,8 @@ export interface TurnOptions {
   prompt?: PromptFn;
   /** External coding agents (claude, agy) that the task tool may delegate to. */
   delegates?: DelegateAccess;
-  /** Live callback when the architecture DAG changes during a build/turn. */
-  onGraphChange?: (g: graph.Graph, event?: graph.GraphEvent) => void;
+  /** Shared Live Working Memory (RAM) slots and cache-prefix tracking. */
+  ram?: RamTurnAccess;
 }
 
 /** What a sub-agent did, kept on the task's tool message for display: no opaque or model-only fields. */
@@ -353,6 +356,7 @@ async function runTask(
         effort: subEffort,
         promptCacheKey: subCacheKey,
         refresh,
+        ram: undefined,
         depth: 1,
       }),
     );
@@ -369,138 +373,6 @@ async function runTask(
   return taskReport(messages, start) || "[the task finished without a report]";
 }
 
-const DEFAULT_GRAPH_NODE_NOTE =
-  "You are building one isolated module node inside hollow's Architecture DAG. " +
-  "Edit ONLY files within your declared Ownership Scope (`owns`). " +
-  "If an upstream contract or interface is genuinely missing something required here, call `escalate(to, reason)` and stop cleanly. " +
-  "Verify your node's verification command passes before finishing.";
-
-/** Build a NodeExecutor that runs each DAG node in an isolated, ownership-guarded context. */
-export function makeGraphNodeExecutor(system: string, options: TurnOptions): graph.NodeExecutor {
-  return async ({ graph: g, node, prompt, cwd, signal }) => {
-    const started = performance.now();
-    const nodeStats = newStats();
-
-    // Optional routing to an external delegate (claude / agy) for this specific node
-    if (node.agent && node.agent !== "hollow" && isExternalAgent(node.agent)) {
-      const config: AgentConfig = options.delegates?.config(node.agent) ?? { command: node.agent, model: node.model ?? null, args: [] };
-      const effectiveConfig = node.model ? { ...config, model: node.model } : config;
-      const note = (options.prompt ?? noPrompts)("delegate", { name: node.agent, mode: "read-write (scoped graph node)" });
-      const summary = await runDelegateTask(node.agent, prompt, {
-        config: effectiveConfig,
-        cwd,
-        readonly: false,
-        note,
-        signal,
-        keep: () => {},
-      });
-      return {
-        summary,
-        stats: {
-          steps: 1,
-          tool_calls: 0,
-          input_tokens: 0,
-          cached_tokens: 0,
-          output_tokens: 0,
-          reasoning_tokens: 0,
-          seconds: Math.round((performance.now() - started) / 100) / 10,
-        },
-      };
-    }
-
-    const nodeModel = node.model || options.subagentModel || options.model;
-    const nodeEffort = node.effort || options.subagentEffort || options.effort || null;
-    const nodeCacheKey = options.promptCacheKey ? `${options.promptCacheKey}:node:${node.id}` : `node:${node.id}`;
-    const nodeNote = (options.prompt ?? noPrompts)("graph-node", { id: node.id, title: node.title }) || DEFAULT_GRAPH_NODE_NOTE;
-    const withNote = (text: string) => [text, nodeNote].filter(Boolean).join("\n\n");
-
-    let escalated: { to: string; reason: string } | null = null;
-    const parentRefresh = options.refresh;
-    const scopedRefresh: Refresh = async () => {
-      const loaded = parentRefresh
-        ? await parentRefresh()
-        : { system, specs: tools.TOOLS, handlers: {} };
-      const scoped = graph.makeScopedTools(loaded.handlers, g, node, cwd);
-      const getEsc = scoped.getEscalation;
-      const wrappedEscalate = scoped.handlers.escalate;
-      scoped.handlers.escalate = (args, ctx) => {
-        const out = wrappedEscalate(args, ctx);
-        const recorded = getEsc();
-        if (recorded) escalated = recorded;
-        return out;
-      };
-      return {
-        system: loaded.system ? withNote(loaded.system) : nodeNote,
-        specs: [...loaded.specs, ...scoped.extraSpecs],
-        handlers: scoped.handlers,
-      };
-    };
-
-    const messages: Message[] = buildInitialMessages(withNote(system));
-    const start = messages.length;
-    const view = ui.subagent(ui.current(), `graph › ${node.id} (${node.title})`);
-    const runOpts: TurnOptions = {
-      ...options,
-      model: nodeModel,
-      effort: nodeEffort,
-      promptCacheKey: nodeCacheKey,
-      refresh: scopedRefresh,
-      cwd,
-      signal,
-      stats: nodeStats,
-      depth: 1,
-    };
-
-    try {
-      await ui.use(view, async () => {
-        await runTurn(messages, prompt, runOpts);
-        // Self-repair loop: if node didn't escalate and verify fails, feed back ONLY the verify failure once.
-        if (!escalated && node.verify.trim()) {
-          const checkOut = options.confirm
-            ? await tools.executeTool("bash", JSON.stringify({ command: node.verify }), {
-                timeout: options.timeout ?? 60,
-                confirm: true,
-                signal,
-                cwd,
-              })
-            : await tools.runBash(node.verify, options.timeout ?? 60, signal, cwd);
-          const exitCode = Number(/\[exit_code=(-?\d+)\]$/.exec(checkOut)?.[1] ?? NaN);
-          if (checkOut !== "[denied by user]" && exitCode !== 0) {
-            const retryPrompt =
-              `Verification command failed:\n\`\`\`\n${checkOut.slice(-3000)}\n\`\`\`\n` +
-              `Fix this failure inside your Ownership Scope (${node.owns.join(", ")}) or call escalate(to, reason) if an upstream contract must change.`;
-            await runTurn(messages, retryPrompt, runOpts);
-          }
-        }
-      });
-    } finally {
-      view.close();
-      if (options.stats) {
-        options.stats.steps += nodeStats.steps;
-        options.stats.toolCalls += nodeStats.toolCalls;
-        options.stats.inputTokens += nodeStats.inputTokens;
-        options.stats.cachedTokens += nodeStats.cachedTokens;
-        options.stats.outputTokens += nodeStats.outputTokens;
-        options.stats.reasoningTokens += nodeStats.reasoningTokens;
-      }
-    }
-
-    return {
-      summary: taskReport(messages, start) || "(node build completed)",
-      escalated,
-      stats: {
-        steps: nodeStats.steps,
-        tool_calls: nodeStats.toolCalls,
-        input_tokens: nodeStats.inputTokens,
-        cached_tokens: nodeStats.cachedTokens,
-        output_tokens: nodeStats.outputTokens,
-        reasoning_tokens: nodeStats.reasoningTokens,
-        seconds: Math.round((performance.now() - started) / 100) / 10,
-      },
-    };
-  };
-}
-
 /**
  * Run one user turn, mutating messages. A null userInput answers the conversation as it stands.
  *
@@ -512,8 +384,31 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
   const depth = options.depth ?? 0;
   const stats = options.stats;
   const contextWarn = options.contextWarn ?? DEFAULT_CONTEXT_WARN;
-  const request: Send = (raw, specs, onText) => {
+  const cwd = options.cwd ?? process.cwd();
+  const ramAccess = depth === 0 ? options.ram : undefined;
+  const ramToolCtx: context.RamToolContext | undefined = ramAccess
+    ? {
+        slots: ramAccess.slots,
+        getCacheState: ramAccess.getCacheState,
+        cwd,
+        onChange: ramAccess.onRamChange,
+      }
+    : undefined;
+  let lastSentHashes: string[] | null = null;
+  const rawSend: Send = (raw, specs, onText) => {
     const history = modelView(raw);
+    return credentials
+      ? providers.responses(history, {
+          credentials, model: options.model, tools: specs, effort, promptCacheKey: options.promptCacheKey, onText, signal,
+        })
+      : providers.chat(history, {
+          baseUrl: options.baseUrl, apiKey: options.apiKey, model: options.model, tools: specs, effort, onText, signal,
+        });
+  };
+  const request: Send = (raw, specs, onText) => {
+    const composed = ram.composeModelView(raw, ramAccess?.slots ?? [], cwd);
+    lastSentHashes = composed.hashes;
+    const history = composed.payload;
     return credentials
       ? providers.responses(history, {
           credentials, model: options.model, tools: specs, effort, promptCacheKey: options.promptCacheKey, onText, signal,
@@ -540,10 +435,10 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
           messages[0] = { role: "system", content: loaded.system };
         }
       }
-      const stepHandlers: Handlers = { ...handlers, context: context.makeHandler(messages) };
+      const stepHandlers: Handlers = { ...handlers, context: context.makeHandler(messages, false, ramToolCtx) };
       const builtins: ToolSpec[] = [context.SPEC];
       const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
-      if (depth === 0) builtins.push(TASK_SPEC, graph.GRAPH_SPEC);
+      if (depth === 0) builtins.push(TASK_SPEC);
       let streamed = false;
       let msg: Message;
       try {
@@ -554,12 +449,15 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       } catch (error) {
         if (streamed || !isContextOverflow(error) || recoveries >= MAX_RECOVERIES) throw error;
         recoveries++;
-        await recoverContext(messages, request, options);
+        await recoverContext(messages, rawSend, options);
         progressed = true; // the history changed: keep it even if the turn stops later
         step--; // the pruning doesn't count as a step: ask again
         continue;
       } finally {
         if (streamed) out.textEnd();
+      }
+      if (ramAccess && lastSentHashes) {
+        ramAccess.onCacheUpdate?.(ram.recordCacheState(lastSentHashes, msg.usage));
       }
       const assistant: Message = { role: "assistant", content: msg.content ?? null };
       const toolCalls = msg.tool_calls ?? [];
@@ -580,21 +478,10 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
         const fn = call.function ?? { name: "", arguments: "" };
         const name = fn.name ?? "";
         let callTaskLog: Message[] | null = null;
-        let callHandlers: Handlers = stepHandlers;
-        if (depth === 0 && name === "task") {
-          callHandlers = { ...stepHandlers, task: (args) => runTask(args, system, options, (log) => void (callTaskLog = log)) };
-        } else if (depth === 0 && name === "graph") {
-          callHandlers = {
-            ...stepHandlers,
-            graph: graph.makeGraphHandler({
-              cwd: options.cwd ?? process.cwd(),
-              confirm,
-              signal,
-              executeNode: makeGraphNodeExecutor(system, options),
-              onChange: options.onGraphChange,
-            }),
-          };
-        }
+        const callHandlers: Handlers =
+          depth === 0 && name === "task"
+            ? { ...stepHandlers, task: (args) => runTask(args, system, options, (log) => void (callTaskLog = log)) }
+            : stepHandlers;
         const output = await tools.executeTool(name, fn.arguments ?? "", {
           timeout, confirm, handlers: callHandlers, signal, cwd: options.cwd,
         });
@@ -630,13 +517,14 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
           i++;
         }
       }
-      const footer = contextFooter(messages, msg.usage?.input_tokens, contextWarn, options.prompt);
+      const activeView = ramAccess ? ram.composeModelView(messages, ramAccess.slots, cwd).payload : messages;
+      const footer = contextFooter(activeView, msg.usage?.input_tokens, contextWarn, options.prompt);
       if (footer) {
         const last = messages[messages.length - 1];
         messages[messages.length - 1] = { ...last, content: (last.content ?? "") + footer };
       }
     }
-    const summary = progressed ? await wrapUpMaxSteps(messages, request, maxSteps, options) : "";
+    const summary = progressed ? await wrapUpMaxSteps(messages, rawSend, maxSteps, options) : "";
     throw new MaxStepsReached(maxSteps, summary);
   } catch (error) {
     if (progressed) closeInterruptedTurn(messages, error);

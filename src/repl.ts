@@ -4,13 +4,13 @@ import readline from "node:readline";
 
 import { Interrupted, interrupt, isInterrupt } from "./abort.ts";
 import * as context from "./context.ts";
-import * as graph from "./graph.ts";
 import * as oauth from "./oauth.ts";
 import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
+import * as ram from "./ram.ts";
 import {
   activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
-  runSessionGraphBuild, runSessionMission, runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -190,8 +190,13 @@ export class Repl {
       "/new": () => this.switchSession(null),
       "/clear": () => this.clear(),
       "/context": () => ui.print(context.describe(this.session.messages)),
-      "/graph": (argument, signal) => this.graphCommand(argument, signal),
-      "/auto": (argument, signal) => this.autoCommand(argument, signal),
+      "/ram": () => ui.print(ram.describeRam(this.session)),
+      "/mount": (argument) => this.mount(argument),
+      "/unmount": (argument) => this.unmount(argument),
+      "/pin": (argument) => this.pin(argument),
+      "/mute": (argument) => this.toggleMute(argument, true),
+      "/unmute": (argument) => this.toggleMute(argument, false),
+      "/dedupe": () => this.dedupe(),
       "/agents": () => this.agents(),
       "/diff": () => ui.print(profileDiffText(this.args, this.session)),
       "/undo": async () => ui.eprint(`[${await undoProfile(this.args, this.session)}]`),
@@ -204,7 +209,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/auto  /model  /effort  /profile  /graph  /continue  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /continue  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
@@ -354,77 +359,83 @@ export class Repl {
 
   async clear(): Promise<void> {
     const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
+    this.session.slots = [];
+    delete this.session.cache_state;
     await replaceMessages(this.args, this.session, this.authMode, initial);
     ui.eprint("[cleared]");
   }
 
-  async graphCommand(argument: string, signal?: AbortSignal): Promise<void> {
-    const cwd = process.cwd();
-    const trimmed = argument.trim();
-    if (!trimmed || trimmed === "status") {
-      const g = graph.loadGraph(cwd);
-      if (g) await graph.saveGraph(g, cwd);
-      ui.print(graph.formatGraphStatus(g, cwd));
-      return;
-    }
-    const [sub, ...rest] = trimmed.split(/\s+/);
-    const arg = rest.join(" ").trim();
-    if (sub === "inspect" || sub === "show") {
-      const g = graph.loadGraph(cwd);
-      if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
-      if (!arg) throw new Error("Usage: /graph inspect <node-id>");
-      ui.print(graph.formatNodeDetail(g, arg.toLowerCase(), cwd));
-      return;
-    }
-    if (sub === "verify") {
-      const g = graph.loadGraph(cwd);
-      if (!g) throw new Error(`No architecture graph at ${graph.GRAPH_FILE}.`);
-      const results = await graph.verifyGraph(g, cwd, { target: arg ? arg.toLowerCase() : null, timeout: this.args.timeout, signal });
-      for (const r of results) ui.print(`${r.passed ? "PASS" : "FAIL"}  ${r.id}`);
-      ui.print(`\n${graph.formatGraphStatus(g, cwd)}`);
-      return;
-    }
-    if (sub === "build" || sub === "node") {
-      let target: string | null = null;
-      let instruction: string | undefined;
-      let force = false;
-      if (sub === "node") {
-        const [nodeId, ...instrParts] = rest;
-        if (!nodeId) throw new Error("Usage: /graph node <node-id> <instruction>");
-        target = nodeId.toLowerCase();
-        instruction = instrParts.join(" ").trim() || undefined;
-        force = Boolean(instruction);
-      } else {
-        const flags = rest.filter((t) => t === "--force");
-        force = flags.length > 0;
-        const pos = rest.filter((t) => t !== "--force");
-        target = pos[0] ? pos[0].toLowerCase() : null;
-        if (pos.length > 1) instruction = pos.slice(1).join(" ").trim();
-      }
-      const report = await runSessionGraphBuild(this.args, this.session, this.credentials, {
-        target,
-        instruction,
-        force,
-        signal,
-        onChange: (_g, event) => {
-          if (!event?.node) return;
-          if (event.kind === "node_cached") ui.eprint(`[graph] ● ${event.node}: cached (0 tokens)`);
-          else if (event.kind === "node_start") ui.eprint(`[graph] ◉ ${event.node}: building...`);
-          else if (event.kind === "node_verify") ui.eprint(`[graph] ◎ ${event.node}: verifying...`);
-          else if (event.kind === "node_escalated") ui.eprint(`[graph] ▲ ${event.node}: escalated ${event.detail ?? ""}`);
-          else if (event.kind === "node_done") ui.eprint(`[graph] ${event.status === "green" ? "●" : "✖"} ${event.node}: ${event.detail ?? event.status}`);
-        },
-      });
-      ui.print(`\n${report.summary}\n\n${graph.formatGraphStatus(graph.loadGraph(cwd), cwd)}`);
-      return;
-    }
-    throw new Error("Usage: /graph [status | inspect <id> | verify [id] | build [id] [--force] | node <id> <instruction>]");
+  private async persistRam(): Promise<void> {
+    await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
   }
 
-  async autoCommand(argument: string, signal?: AbortSignal): Promise<void> {
-    const goal = argument.trim();
-    if (!goal) throw new Error("Usage: /auto <goal>");
-    const result = await runSessionMission(this.args, this.session, this.credentials, goal, { signal });
-    ui.print(`\n${result.final_report}`);
+  async mount(argument: string): Promise<void> {
+    const parts = argument.split(/\s+/).filter(Boolean);
+    if (!parts.length) throw new Error("Usage: /mount <path> [start-end] [--pin]");
+    const pinned = parts.includes("--pin");
+    const positional = parts.filter((p) => p !== "--pin");
+    let startLine: number | undefined;
+    let endLine: number | undefined;
+    if (positional[1] && /^\d+-\d+$/.test(positional[1])) {
+      const [s, e] = positional[1].split("-").map(Number);
+      startLine = s;
+      endLine = e;
+    }
+    const slots = ram.ensureSlots(this.session);
+    const slot = ram.mountFileSlot(slots, positional[0], process.cwd(), { startLine, endLine, pinned });
+    const deduped = ram.dedupeStaleReads(this.session.messages, slots, process.cwd());
+    await this.persistRam();
+    const extra = deduped.mutedCount ? `, deduped ${deduped.mutedCount} stale read(s)` : "";
+    ui.eprint(`[mounted ${slot.path} as ${slot.id}${extra}]`);
+  }
+
+  async unmount(argument: string): Promise<void> {
+    if (!argument) throw new Error("Usage: /unmount <id|path|title>");
+    const removed = ram.unmountSlot(ram.ensureSlots(this.session), argument);
+    if (!removed) throw new Error(`No mounted slot matches '${argument}'.`);
+    await this.persistRam();
+    ui.eprint(`[unmounted ${removed.path ?? removed.title}]`);
+  }
+
+  async pin(argument: string): Promise<void> {
+    if (!argument) throw new Error("Usage: /pin <title> :: <content>  or  /pin <content>");
+    const sep = argument.indexOf("::");
+    const title = sep >= 0 ? argument.slice(0, sep).trim() : "Note";
+    const content = sep >= 0 ? argument.slice(sep + 2).trim() : argument;
+    const slot = ram.upsertNoteSlot(ram.ensureSlots(this.session), { title, content, pinned: true });
+    await this.persistRam();
+    ui.eprint(`[pinned '${slot.title}' (${slot.id})]`);
+  }
+
+  async toggleMute(argument: string, mute: boolean): Promise<void> {
+    if (!argument) throw new Error(`Usage: /${mute ? "mute" : "unmute"} <index | start..end${mute ? "" : " | all"}>`);
+    if (!mute && argument.toLowerCase() === "all") {
+      const count = ram.unmuteAll(this.session.messages);
+      await this.persistRam();
+      ui.eprint(`[unmuted ${count} message(s)]`);
+      return;
+    }
+    const range = /^(\d+)\.\.(\d+)$/.exec(argument);
+    if (range) {
+      const count = ram.setRangeMuted(this.session.messages, Number(range[1]), Number(range[2]), mute);
+      await this.persistRam();
+      ui.eprint(`[${mute ? "muted" : "unmuted"} ${count} message(s)]`);
+      return;
+    }
+    const idx = Number(argument);
+    if (!Number.isInteger(idx)) throw new Error(`Expected message index or start..end, got '${argument}'.`);
+    ram.setMessageMuted(this.session.messages, idx, mute);
+    await this.persistRam();
+    ui.eprint(`[${mute ? "muted" : "unmuted"} message ${idx}]`);
+  }
+
+  async dedupe(): Promise<void> {
+    const res = ram.dedupeStaleReads(this.session.messages, ram.ensureSlots(this.session), process.cwd());
+    if (res.mutedCount) await this.persistRam();
+    ui.eprint(
+      res.mutedCount
+        ? `[deduped ${res.mutedCount} stale read(s), ~${res.savedTokens.toLocaleString("en-US")} tok saved]`
+        : "[no stale duplicate reads]",
+    );
   }
 }

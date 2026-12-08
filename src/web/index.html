@@ -440,231 +440,10 @@ footer { padding: 0 20px 14px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
-
-/* mode switch (Chat | Graph) & live Architecture Build Board */
-.mode-switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--panel); border: 1px solid var(--border); }
-.mode-switch button { border: 0; background: transparent; color: var(--muted); font: 550 12.5px var(--sans); padding: 4px 10px;
-  border-radius: 7px; display: inline-flex; align-items: center; gap: 6px; transition: background .12s, color .12s; }
-.mode-switch button:hover { color: var(--text); }
-.mode-switch button.active { background: var(--raised); color: var(--text); box-shadow: var(--shadow-sm); }
-.gpill { font: 650 10.5px var(--mono); padding: 1px 6px; border-radius: 99px; background: var(--hover); color: var(--muted); }
-.gpill.empty { display: none; }
-.gpill.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-.gpill.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
-.gpill.bad { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
-.gpill.building { background: var(--accent-soft); color: var(--accent-text); }
-
-#graph-board { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; background: var(--bg); }
-body.mode-graph #scroll, body.mode-graph footer { display: none; }
-body.mode-graph #graph-board { display: flex; }
-
-.gb-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
-.gb-bar h2 { margin: 0; font-size: 14.5px; font-weight: 650; letter-spacing: -.015em; }
-.gb-counts { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.gb-stat { font: 600 11px var(--mono); padding: 2px 8px; border-radius: 99px; background: var(--raised); border: 1px solid var(--border); color: var(--muted); }
-.gb-stat.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); background: color-mix(in srgb, var(--ok) 8%, var(--raised)); }
-.gb-stat.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); background: color-mix(in srgb, var(--warn) 8%, var(--raised)); }
-.gb-stat.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--border)); background: color-mix(in srgb, var(--bad) 8%, var(--raised)); }
-.gb-stat.accent { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--accent-soft); }
-.gb-filter { width: 150px; border: 1px solid var(--border); border-radius: 8px; padding: 4px 9px; background: var(--bg); color: var(--text); font: 12.5px var(--sans); }
-.gb-filter:focus { outline: none; border-color: var(--accent); }
-.gb-bar button.active { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
-
-.gb-empty { flex: 1; display: grid; place-content: center; text-align: center; padding: 32px; gap: 10px; max-width: 580px; margin: 0 auto; }
-.gb-empty h3 { margin: 0; font-size: 18px; }
-.gb-empty p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
-.gb-starters { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
-
-.gb-stage { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
-.gb-main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.gb-canvas { flex: 1; min-height: 0; position: relative;
-  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 0) 0 0 / 22px 22px; }
-#gb-svg { width: 100%; height: 100%; display: block; }
-
-/* Floating HUD overlays on the DAG canvas */
-.gb-focus-chip { position: absolute; top: 12px; left: 14px; z-index: 4; pointer-events: none;
-  padding: 5px 11px; border-radius: 9px; background: color-mix(in srgb, var(--raised) 92%, transparent);
-  border: 1px solid var(--border); box-shadow: var(--shadow-sm); backdrop-filter: blur(6px);
-  font: 12px var(--mono); color: var(--muted); }
-.gb-focus-chip strong { color: var(--text); }
-.gb-focus-chip .fc-sep { opacity: .45; }
-.gb-focus-chip .fc-up { color: var(--accent-text); }
-.gb-focus-chip .fc-down { color: var(--warn); }
-.gb-focus-chip .fc-hint { color: var(--text); font-weight: 550; }
-
-/* Next-step guidance banner & cross-module goal dock */
-.gb-guide { display: flex; align-items: center; gap: 10px; padding: 7px 16px; border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--accent-soft) 45%, var(--bg)); font-size: 12.5px; color: var(--muted); }
-.gb-guide strong { color: var(--text); font-weight: 600; }
-.gb-guide code { font: 600 11.5px var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--raised); border: 1px solid var(--border); color: var(--text); }
-.gb-guide-text { flex: 1; min-width: 0; }
-.gb-goal-dock { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-top: 1px solid var(--border); background: var(--panel); }
-.gb-goal-dock input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 9px; padding: 7px 11px;
-  background: var(--bg); color: var(--text); font: 13px var(--sans); }
-.gb-goal-dock input:focus { outline: none; border-color: var(--accent); }
-.gi-qchips { display: flex; gap: 5px; flex-wrap: wrap; }
-.gi-qchip { border: 1px solid var(--border); background: var(--bg); color: var(--muted); font: 550 11px var(--sans);
-  padding: 3px 8px; border-radius: 99px; transition: border-color .12s, color .12s; }
-.gi-qchip:hover { border-color: var(--accent); color: var(--text); }
-.gi-routing-card { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border-radius: 9px;
-  background: var(--bg); border: 1px solid var(--border); }
-.gi-routing-head { display: flex; align-items: center; justify-content: space-between; font: 600 10.5px var(--mono);
-  color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.gi-routing-grid { display: grid; grid-template-columns: 92px 1fr 84px; gap: 6px; }
-.gi-routing-grid input, .gi-routing-grid select { width: 100%; border: 1px solid var(--border); border-radius: 7px;
-  padding: 5px 7px; background: var(--panel); color: var(--text); font: 12px var(--mono); }
-.gi-routing-grid input:focus, .gi-routing-grid select:focus { outline: none; border-color: var(--accent); }
-.gi-row-3 { display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 8px; }
-
-.gb-hud { position: absolute; left: 14px; bottom: 14px; z-index: 4; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.gb-zoom { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: color-mix(in srgb, var(--raised) 92%, transparent);
-  border: 1px solid var(--border); box-shadow: var(--shadow-sm); backdrop-filter: blur(6px); }
-.gb-zoom button { border: 0; background: transparent; color: var(--muted); font: 600 12px var(--mono); min-width: 28px; height: 26px;
-  padding: 0 7px; border-radius: 6px; }
-.gb-zoom button:hover { background: var(--hover); color: var(--text); }
-.gb-legend { display: inline-flex; align-items: center; gap: 10px; padding: 5px 11px; border-radius: 9px;
-  background: color-mix(in srgb, var(--raised) 88%, transparent); border: 1px solid var(--border);
-  backdrop-filter: blur(6px); font: 11px var(--mono); color: var(--muted); }
-.gb-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.gb-legend i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-
-/* SVG graph styling */
-.gb-lane { fill: color-mix(in srgb, var(--panel) 45%, transparent); stroke: color-mix(in srgb, var(--border) 50%, transparent); stroke-width: 1; }
-.gb-level-label { font: 650 10px var(--mono); fill: var(--faint); letter-spacing: .09em; }
-.gb-edge { stroke: var(--border-strong); stroke-width: 1.5; opacity: .55; transition: opacity .15s, stroke .15s, stroke-width .15s; }
-.gb-edge.up { stroke: var(--accent); stroke-width: 2.3; opacity: 1; }
-.gb-edge.down { stroke: var(--warn); stroke-width: 2.3; opacity: 1; }
-.gb-edge.dim { opacity: .12; }
-.gb-edge.esc { stroke: var(--bad); stroke-width: 2; stroke-dasharray: 5 4; opacity: .95; }
-
-.gb-node { transition: opacity .15s; }
-.gb-node.dim { opacity: .28; }
-.gb-card { fill: var(--raised); stroke: var(--border); stroke-width: 1.2; filter: drop-shadow(0 2px 7px rgba(0,0,0,.07)); transition: stroke .15s; }
-.gb-node.hovered .gb-card { stroke: var(--border-strong); filter: drop-shadow(0 6px 14px rgba(0,0,0,.12)); }
-.gb-node.selected .gb-card { stroke: var(--accent); stroke-width: 2.2; filter: drop-shadow(0 6px 16px color-mix(in srgb, var(--accent) 22%, transparent)); }
-.gb-node.upstream .gb-card { stroke: color-mix(in srgb, var(--accent) 55%, var(--border)); }
-.gb-node.blast .gb-card { stroke: color-mix(in srgb, var(--warn) 70%, var(--border)); stroke-width: 1.7; }
-.gb-node.st-failed .gb-card { stroke: color-mix(in srgb, var(--bad) 65%, var(--border)); }
-.gb-dot.pulse { animation: gb-pulse 1.1s ease-in-out infinite; }
-@keyframes gb-pulse { 50% { opacity: .2; } }
-.gb-id { font: 650 13px var(--mono); fill: var(--text); }
-.gb-pill-bg { fill: var(--panel); stroke: var(--border); stroke-width: .8; }
-.gb-pill-bg.st-green { fill: color-mix(in srgb, var(--ok) 13%, var(--raised)); stroke: color-mix(in srgb, var(--ok) 35%, transparent); }
-.gb-pill-bg.st-stale, .gb-pill-bg.st-escalated { fill: color-mix(in srgb, var(--warn) 14%, var(--raised)); stroke: color-mix(in srgb, var(--warn) 38%, transparent); }
-.gb-pill-bg.st-failed { fill: color-mix(in srgb, var(--bad) 13%, var(--raised)); stroke: color-mix(in srgb, var(--bad) 38%, transparent); }
-.gb-pill-bg.st-building, .gb-pill-bg.st-verifying { fill: var(--accent-soft); stroke: color-mix(in srgb, var(--accent) 45%, transparent); }
-.gb-status-txt { font: 600 10px var(--mono); }
-.gb-name { font: 500 12px var(--sans); fill: var(--muted); }
-.gb-chip-bg { fill: var(--panel); stroke: var(--border); stroke-width: .7; }
-.gb-chip-bg.chip-accent { fill: var(--accent-soft); stroke: color-mix(in srgb, var(--accent) 30%, transparent); }
-.gb-chip-bg.chip-ok { fill: color-mix(in srgb, var(--ok) 11%, var(--raised)); stroke: color-mix(in srgb, var(--ok) 28%, transparent); }
-.gb-chip-txt { font: 550 10px var(--mono); fill: var(--muted); }
-.gb-chip-txt.chip-accent { fill: var(--accent-text); }
-.gb-chip-txt.chip-ok { fill: var(--ok); }
-
-/* Collapsible live build console at bottom of canvas */
-.gb-console { display: none; flex-direction: column; height: 180px; border-top: 1px solid var(--border); background: var(--term); color: var(--term-text); }
-.gb-console.open { display: flex; }
-.gb-console-bar { display: flex; align-items: center; gap: 8px; padding: 5px 12px; border-bottom: 1px solid rgba(255,255,255,.08);
-  font: 600 11px var(--mono); color: rgba(255,255,255,.68); }
-.gb-console-bar button { border: 0; background: transparent; color: rgba(255,255,255,.65); font: inherit; padding: 2px 6px; border-radius: 5px; }
-.gb-console-bar button:hover { background: rgba(255,255,255,.1); color: #fff; }
-.gb-console-body { flex: 1; overflow: auto; padding: 8px 12px; font: 12px/1.55 var(--mono); display: flex; flex-direction: column; gap: 3px; }
-.gc-line { display: flex; gap: 8px; align-items: baseline; }
-.gc-line.dim { opacity: .55; }
-.gc-tag { flex: none; padding: 0 6px; border-radius: 4px; background: rgba(255,255,255,.1); font-size: 10.5px; font-weight: 650; }
-.gc-line.ok .gc-tag { background: color-mix(in srgb, var(--ok) 28%, transparent); color: #9cf0c8; }
-.gc-line.bad .gc-tag { background: color-mix(in srgb, var(--bad) 30%, transparent); color: #ffb3b8; }
-.gc-line.warn .gc-tag { background: color-mix(in srgb, var(--warn) 32%, transparent); color: #ffd799; }
-.gc-line.accent .gc-tag { background: color-mix(in srgb, var(--accent) 35%, transparent); color: #c7d2ff; }
-
-/* 3-Tab Right Inspector Drawer */
-.gb-inspector { width: 400px; max-width: 100%; border-left: 1px solid var(--border); background: var(--panel); display: none;
-  flex-direction: column; overflow: hidden; }
-.gb-inspector.open { display: flex; }
-.gi-top { padding: 14px 16px 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; background: var(--raised); }
-.gi-head { display: flex; align-items: center; gap: 8px; }
-.gi-head h3 { margin: 0; font: 650 15px var(--mono); }
-.gi-sub { margin: 0; font-size: 13px; color: var(--muted); }
-.gi-tabs { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--border); background: var(--raised); }
-.gi-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
-  font: 600 12.5px var(--sans); padding: 6px 10px 8px; margin-bottom: -1px; }
-.gi-tabs button:hover { color: var(--text); }
-.gi-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
-.gi-scroll { flex: 1; overflow: auto; padding: 14px 16px; }
-.gi-pane { display: none; flex-direction: column; gap: 12px; }
-.gi-pane.active { display: flex; }
-.gi-desc { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
-.gi-field { display: flex; flex-direction: column; gap: 5px; }
-.gi-field label { font: 600 10.5px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.gi-field input, .gi-field textarea, .gi-field select { width: 100%; border: 1px solid var(--border); border-radius: 8px;
-  padding: 7px 9px; background: var(--bg); color: var(--text); font: 12.5px/1.45 var(--mono); }
-.gi-field textarea:focus, .gi-field input:focus { outline: none; border-color: var(--accent); }
-.gi-field textarea { resize: vertical; min-height: 76px; }
-.gi-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.gi-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.gi-save-note { font-size: 11.5px; color: var(--muted); }
-.gi-chips { display: flex; gap: 5px; flex-wrap: wrap; }
-.gi-none { font: 12px var(--mono); color: var(--faint); }
-.gi-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px; border: 1px solid var(--border);
-  background: var(--bg); color: var(--text); font: 550 11.5px var(--mono); }
-.gi-chip:hover { border-color: var(--accent); }
-.gi-chip.up:hover { border-color: var(--accent); color: var(--accent-text); }
-.gi-chip.down:hover { border-color: var(--warn); color: var(--warn); }
-.gi-chip i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
-.gi-files-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; }
-.gi-file-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 7px;
-  background: var(--bg); border: 1px solid var(--border); font: 12px var(--mono); }
-.gi-tag { font: 600 10px var(--mono); padding: 1px 6px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); }
-.gi-stats { font: 11.5px var(--mono); color: var(--muted); padding: 6px 9px; border-radius: 8px; background: var(--code); border: 1px solid var(--border); }
-.gi-esc-item { font: 12px var(--mono); padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
-  background: color-mix(in srgb, var(--warn) 10%, var(--bg)); color: var(--text); }
-#gi-output { margin: 0; padding: 9px 10px; border-radius: 8px; background: var(--code); border: 1px solid var(--border);
-  font: 11.5px/1.45 var(--mono); max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
-#gi-output.bad { border-color: color-mix(in srgb, var(--bad) 50%, var(--border)); }
-#gi-output.ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
-@media (max-width: 920px) {
-  .gb-stage { flex-direction: column; }
-  .gb-inspector { width: 100%; max-height: 55%; border-left: 0; border-top: 1px solid var(--border); }
-}
-/* Autopilot toggle & live 4-stage Mission Progress Card */
-.auto-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--panel);
-  color: var(--muted); border-radius: 99px; padding: 3px 10px; font: 600 12px var(--sans); transition: all .15s; }
-.auto-pill:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
-.auto-pill.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text); }
-.auto-pill .bolt { font-size: 12px; }
-.composer.auto-mode { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
-
-.mcard { margin: 10px 0 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); overflow: hidden; box-shadow: var(--shadow-sm); }
-.mcard-head { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--border); background: var(--panel); }
-.mcard-badge { font: 650 11px var(--mono); padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); }
-.mcard-badge.done { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-.mcard-badge.failed { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
-.mcard-meta { font: 11.5px var(--mono); color: var(--muted); }
-.mcard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 13px; border-bottom: 1px solid var(--border); }
-.mstage { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--bg); font: 600 11.5px var(--sans); color: var(--faint); }
-.mstage.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-.mstage.done { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); color: var(--ok); }
-.mstage.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); color: var(--bad); }
-.mcard-body { padding: 10px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-.mcard-plan { display: flex; flex-direction: column; gap: 4px; }
-.mplan-row { display: flex; align-items: center; gap: 7px; font: 12.5px var(--sans); color: var(--muted); }
-.mplan-row.active { color: var(--text); font-weight: 600; }
-.mplan-row.done { color: var(--ok); }
-.mplan-node { font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
-.mcard-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-.mpill { font: 600 11px var(--mono); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
-.mpill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
-.mpill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
-.mpill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-@media (max-width: 680px) { .mcard-steps { grid-template-columns: repeat(2, 1fr); } }
 </style>
 <link rel="stylesheet" href="katex.min.css">
 <script src="marked.js"></script>
 <script src="katex.min.js"></script>
-<script src="d3.min.js"></script>
-<script src="graph.js"></script>
 </head>
 <body>
 <aside id="sidebar">
@@ -688,10 +467,6 @@ body.mode-graph #graph-board { display: flex; }
   <header>
     <button id="menu" class="icon-btn" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl/⌘B)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg></button>
     <div id="title"></div>
-    <div class="mode-switch" id="mode-switch" role="tablist" aria-label="Workspace view">
-      <button type="button" id="mode-chat" class="active" role="tab">Chat</button>
-      <button type="button" id="mode-graph" role="tab">Graph <span id="graph-pill" class="gpill empty"></span></button>
-    </div>
     <div class="spacer"></div>
     <div id="meter" title="Estimated context size"><div class="bar"><div class="fill"></div></div><span></span></div>
     <button class="ghost" id="changes" title="What the agent changed in its profile, and undo"><span class="badge-dot"></span>Changes</button>
@@ -699,188 +474,6 @@ body.mode-graph #graph-board { display: flex; }
     <button class="icon-btn" id="theme" aria-label="Switch light/dark"></button>
   </header>
   <div id="scroll"><div id="transcript"></div></div>
-  <section id="graph-board" aria-label="Architecture Build Board">
-    <div class="gb-bar">
-      <h2 id="gb-title">Architecture Build Board</h2>
-      <div class="gb-counts" id="gb-counts"></div>
-      <div class="spacer"></div>
-      <input type="text" id="gb-filter" class="gb-filter" placeholder="Filter nodes or files…" autocomplete="off" spellcheck="false">
-      <button type="button" class="ghost" id="gb-edges-toggle" title="Toggle transitive reduction vs all dependency edges">Edges: Clean</button>
-      <button type="button" class="ghost" id="gb-console-toggle" title="Toggle live build output console">Build Log</button>
-      <button type="button" class="ghost" id="gb-verify-all" title="Run deterministic verify commands (0 LLM tokens)">Verify All (0 tok)</button>
-      <button type="button" class="primary" id="gb-build-all" title="Incrementally build stale & pending nodes">Build Stale</button>
-      <button type="button" class="ghost" id="gb-stop" style="display:none">Stop</button>
-      <button type="button" class="ghost" id="gb-design">Design with AI</button>
-    </div>
-    <div class="gb-guide" id="gb-guide" style="display:none">
-      <div class="gb-guide-text" id="gb-guide-text"></div>
-      <button type="button" class="ghost" id="gb-guide-cta"></button>
-    </div>
-    <div class="gb-empty" id="gb-empty">
-      <h3>No Architecture DAG yet</h3>
-      <p>Decompose complex systems (compilers, OS kernels, engines, multi-module repos) into a verified dependency graph. Each node owns isolated files, reads only direct upstream contracts, caches green builds at 0 tokens, and cascades changes cleanly.</p>
-      <div class="gb-starters" id="gb-starters"></div>
-    </div>
-    <div class="gb-stage" id="gb-stage" style="display:none">
-      <div class="gb-main-col">
-        <div class="gb-canvas">
-          <div class="gb-focus-chip" id="gb-focus-chip" style="display:none"></div>
-          <svg id="gb-svg"></svg>
-          <div class="gb-hud">
-            <div class="gb-zoom">
-              <button type="button" id="gb-zoom-out" title="Zoom out">−</button>
-              <button type="button" id="gb-fit" title="Fit graph to view">Fit</button>
-              <button type="button" id="gb-zoom-in" title="Zoom in">+</button>
-            </div>
-            <div class="gb-legend">
-              <span><i style="background:var(--ok)"></i>green</span>
-              <span><i style="background:var(--warn)"></i>stale / blast</span>
-              <span><i style="background:var(--accent)"></i>upstream / active</span>
-              <span><i style="background:var(--bad)"></i>failed</span>
-            </div>
-          </div>
-        </div>
-        <div class="gb-console" id="gb-console">
-          <div class="gb-console-bar">
-            <span>LIVE BUILD LOG</span>
-            <div class="spacer"></div>
-            <button type="button" id="gb-console-clear">Clear</button>
-          </div>
-          <div class="gb-console-body" id="gb-console-body"></div>
-        </div>
-        <div class="gb-goal-dock" id="gb-goal-dock" style="display:none">
-          <input type="text" id="gb-goal-input" placeholder="⚡ Throw a rough goal — Autopilot plans, builds, verifies &amp; reviews automatically (no node setup needed)…" autocomplete="off">
-          <button type="button" class="primary" id="gb-goal-send">⚡ Run Autopilot</button>
-        </div>
-      </div>
-      <aside class="gb-inspector" id="gb-inspector">
-        <div class="gi-top">
-          <div class="gi-head">
-            <h3 id="gi-id"></h3>
-            <span id="gi-status" class="gb-stat"></span>
-            <div class="spacer"></div>
-            <button type="button" class="ghost" id="gi-close">Close</button>
-          </div>
-          <p class="gi-sub" id="gi-title"></p>
-        </div>
-        <div class="gi-tabs" role="tablist">
-          <button type="button" data-tab="run" class="active" role="tab">Run</button>
-          <button type="button" data-tab="contract" role="tab">Contract</button>
-          <button type="button" data-tab="files" role="tab">Files</button>
-        </div>
-        <div class="gi-scroll">
-          <div class="gi-pane active" data-pane="run">
-            <p class="gi-desc" id="gi-desc"></p>
-            <div id="gi-stats" class="gi-stats" style="display:none"></div>
-            <div id="gi-escalations" style="display:none"></div>
-            <div class="gi-field">
-              <label for="gi-prompt" id="gi-prompt-label">What should hollow do in this node?</label>
-              <div class="gi-qchips" id="gi-quick-prompts"></div>
-              <textarea id="gi-prompt" rows="3" placeholder="e.g. fix edge case, refactor algorithm, add feature inside this module… (⌘/Ctrl+Enter to run &amp; cascade)"></textarea>
-            </div>
-            <div class="gi-actions">
-              <button type="button" class="primary" id="gi-cascade">Run &amp; Cascade</button>
-              <button type="button" class="ghost" id="gi-build">Run Only Here</button>
-              <button type="button" class="ghost" id="gi-verify-btn">Verify (0 tok)</button>
-            </div>
-            <div class="gi-routing-card">
-              <div class="gi-routing-head">
-                <span>Node Routing (Agent · Model · Effort)</span>
-                <button type="button" class="ghost" id="gi-run-save-routing" style="padding:2px 8px;font-size:11px">Apply</button>
-              </div>
-              <div class="gi-routing-grid">
-                <select id="gi-run-agent" title="Agent">
-                  <option value="hollow">hollow</option>
-                  <option value="claude">claude</option>
-                  <option value="agy">agy</option>
-                </select>
-                <input id="gi-run-model" type="text" list="gi-model-datalist" placeholder="inherit model" title="Per-node model override (blank = session default)" autocomplete="off" spellcheck="false">
-                <select id="gi-run-effort" title="Reasoning effort">
-                  <option value="">default</option>
-                  <option value="none">none</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                  <option value="max">max</option>
-                </select>
-              </div>
-              <datalist id="gi-model-datalist"></datalist>
-            </div>
-            <div class="gi-field">
-              <label>Direct Upstream Deps</label>
-              <div class="gi-chips" id="gi-deps"></div>
-            </div>
-            <div class="gi-field">
-              <label>Downstream Blast Radius</label>
-              <div class="gi-chips" id="gi-blast"></div>
-            </div>
-            <div class="gi-field">
-              <label>Last Verify / Summary</label>
-              <pre id="gi-output"></pre>
-            </div>
-          </div>
-          <div class="gi-pane" data-pane="contract">
-            <div class="gi-field">
-              <label for="gi-contract">Contract &amp; Invariants</label>
-              <textarea id="gi-contract" rows="6"></textarea>
-            </div>
-            <div class="gi-field">
-              <label for="gi-verify">Verify Command (exit 0 = green)</label>
-              <input id="gi-verify" type="text">
-            </div>
-            <div class="gi-field">
-              <label for="gi-ifaces">Interface Files (comma-separated)</label>
-              <input id="gi-ifaces" type="text" placeholder="compiler/mir.jh">
-            </div>
-            <div class="gi-row-3">
-              <div class="gi-field">
-                <label for="gi-agent">Agent</label>
-                <select id="gi-agent">
-                  <option value="hollow">hollow</option>
-                  <option value="claude">claude</option>
-                  <option value="agy">agy</option>
-                </select>
-              </div>
-              <div class="gi-field">
-                <label for="gi-model">Model</label>
-                <input id="gi-model" type="text" list="gi-model-datalist" placeholder="inherit default" autocomplete="off" spellcheck="false">
-              </div>
-              <div class="gi-field">
-                <label for="gi-effort">Effort</label>
-                <select id="gi-effort">
-                  <option value="">default</option>
-                  <option value="none">none</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                  <option value="max">max</option>
-                </select>
-              </div>
-            </div>
-            <div class="gi-actions">
-              <button type="button" class="primary" id="gi-save">Save Contract</button>
-              <span class="gi-save-note" id="gi-save-note"></span>
-            </div>
-          </div>
-          <div class="gi-pane" data-pane="files">
-            <div class="gi-field">
-              <label>Owned Scope</label>
-              <div class="gi-files-list" id="gi-files-list"></div>
-            </div>
-            <div class="gi-field">
-              <label for="gi-owns">Edit Owned Paths / Globs (one per line)</label>
-              <textarea id="gi-owns" rows="6"></textarea>
-            </div>
-            <div class="gi-actions">
-              <button type="button" class="primary" id="gi-save-files">Save Ownership</button>
-            </div>
-          </div>
-        </div>
-      </aside>
-    </div>
-  </section>
   <footer>
     <div class="composer-area">
       <button id="jump" type="button" aria-label="Jump to latest"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>Jump to latest</button>
@@ -938,9 +531,6 @@ body.mode-graph #graph-board { display: flex; }
             </div>
           </div>
           <span class="spacer"></span>
-          <button type="button" class="auto-pill" id="auto-toggle" aria-pressed="false" title="Autopilot mode: Plan → Isolated Execute → Verify → Independent Review → Auto-Repair">
-            <span class="bolt">⚡</span><span>Autopilot</span>
-          </button>
           <button id="send" aria-label="Send" title="Send"></button>
         </div>
       </div>
@@ -1195,39 +785,7 @@ function buildWidgetDoc(id, kind, code, d3Code, fillHeight = false) {
   const dark = isDark();
   const safeD3 = d3Code && kind !== "svg" ? `<script>${d3Code.replace(/<\/script/gi, "<\\/script")}<\/script>` : "";
   const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
-  const baseCss = `<style id="hollow-theme">${themeCssText(vars, dark)}/* Autopilot toggle & live 4-stage Mission Progress Card */
-.auto-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--panel);
-  color: var(--muted); border-radius: 99px; padding: 3px 10px; font: 600 12px var(--sans); transition: all .15s; }
-.auto-pill:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
-.auto-pill.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text); }
-.auto-pill .bolt { font-size: 12px; }
-.composer.auto-mode { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
-
-.mcard { margin: 10px 0 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); overflow: hidden; box-shadow: var(--shadow-sm); }
-.mcard-head { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--border); background: var(--panel); }
-.mcard-badge { font: 650 11px var(--mono); padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); }
-.mcard-badge.done { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-.mcard-badge.failed { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
-.mcard-meta { font: 11.5px var(--mono); color: var(--muted); }
-.mcard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 13px; border-bottom: 1px solid var(--border); }
-.mstage { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--bg); font: 600 11.5px var(--sans); color: var(--faint); }
-.mstage.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-.mstage.done { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); color: var(--ok); }
-.mstage.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); color: var(--bad); }
-.mcard-body { padding: 10px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-.mcard-plan { display: flex; flex-direction: column; gap: 4px; }
-.mplan-row { display: flex; align-items: center; gap: 7px; font: 12.5px var(--sans); color: var(--muted); }
-.mplan-row.active { color: var(--text); font-weight: 600; }
-.mplan-row.done { color: var(--ok); }
-.mplan-node { font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
-.mcard-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-.mpill { font: 600 11px var(--mono); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
-.mpill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
-.mpill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
-.mpill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-@media (max-width: 680px) { .mcard-steps { grid-template-columns: repeat(2, 1fr); } }
-</style><style>
+  const baseCss = `<style id="hollow-theme">${themeCssText(vars, dark)}</style><style>
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;height:auto;background:var(--bg);color:var(--text);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
 body{display:flow-root;padding:${fillHeight ? "18px" : "14px"};overflow-x:auto}
@@ -1238,38 +796,6 @@ button:hover{border-color:var(--accent);color:var(--accent-text)}
 input[type=range]{accent-color:var(--accent)}
 input[type=text],input[type=number],select{padding:4px 8px;border-radius:7px;border:1px solid var(--border-strong);background:var(--panel)}
 #hollow-err{display:none;margin-top:10px;padding:8px 11px;border-radius:8px;font:12px/1.45 var(--mono);color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent);white-space:pre-wrap}
-/* Autopilot toggle & live 4-stage Mission Progress Card */
-.auto-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--panel);
-  color: var(--muted); border-radius: 99px; padding: 3px 10px; font: 600 12px var(--sans); transition: all .15s; }
-.auto-pill:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
-.auto-pill.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text); }
-.auto-pill .bolt { font-size: 12px; }
-.composer.auto-mode { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
-
-.mcard { margin: 10px 0 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); overflow: hidden; box-shadow: var(--shadow-sm); }
-.mcard-head { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--border); background: var(--panel); }
-.mcard-badge { font: 650 11px var(--mono); padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); }
-.mcard-badge.done { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-.mcard-badge.failed { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
-.mcard-meta { font: 11.5px var(--mono); color: var(--muted); }
-.mcard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 13px; border-bottom: 1px solid var(--border); }
-.mstage { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--bg); font: 600 11.5px var(--sans); color: var(--faint); }
-.mstage.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-.mstage.done { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); color: var(--ok); }
-.mstage.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); color: var(--bad); }
-.mcard-body { padding: 10px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-.mcard-plan { display: flex; flex-direction: column; gap: 4px; }
-.mplan-row { display: flex; align-items: center; gap: 7px; font: 12.5px var(--sans); color: var(--muted); }
-.mplan-row.active { color: var(--text); font-weight: 600; }
-.mplan-row.done { color: var(--ok); }
-.mplan-node { font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
-.mcard-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-.mpill { font: 600 11px var(--mono); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
-.mpill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
-.mpill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
-.mpill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-@media (max-width: 680px) { .mcard-steps { grid-template-columns: repeat(2, 1fr); } }
 </style>`;
   const bridge = `<script>
 (function(){
@@ -1327,39 +853,7 @@ input[type=text],input[type=number],select{padding:4px 8px;border-radius:7px;bor
 
   const trimmed = code.trim();
   if (kind === "svg") {
-    return `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseCss}<style>body{display:grid;place-items:center}/* Autopilot toggle & live 4-stage Mission Progress Card */
-.auto-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--panel);
-  color: var(--muted); border-radius: 99px; padding: 3px 10px; font: 600 12px var(--sans); transition: all .15s; }
-.auto-pill:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
-.auto-pill.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text); }
-.auto-pill .bolt { font-size: 12px; }
-.composer.auto-mode { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
-
-.mcard { margin: 10px 0 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); overflow: hidden; box-shadow: var(--shadow-sm); }
-.mcard-head { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--border); background: var(--panel); }
-.mcard-badge { font: 650 11px var(--mono); padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); }
-.mcard-badge.done { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-.mcard-badge.failed { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
-.mcard-meta { font: 11.5px var(--mono); color: var(--muted); }
-.mcard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 13px; border-bottom: 1px solid var(--border); }
-.mstage { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--bg); font: 600 11.5px var(--sans); color: var(--faint); }
-.mstage.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-.mstage.done { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); color: var(--ok); }
-.mstage.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); color: var(--bad); }
-.mcard-body { padding: 10px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-.mcard-plan { display: flex; flex-direction: column; gap: 4px; }
-.mplan-row { display: flex; align-items: center; gap: 7px; font: 12.5px var(--sans); color: var(--muted); }
-.mplan-row.active { color: var(--text); font-weight: 600; }
-.mplan-row.done { color: var(--ok); }
-.mplan-node { font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
-.mcard-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-.mpill { font: 600 11px var(--mono); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
-.mpill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
-.mpill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
-.mpill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-@media (max-width: 680px) { .mcard-steps { grid-template-columns: repeat(2, 1fr); } }
-</style></head><body>${code}${bridge}</body></html>`;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseCss}<style>body{display:grid;place-items:center}</style></head><body>${code}${bridge}</body></html>`;
   }
   if (kind === "d3" && !trimmed.startsWith("<")) {
     const safeJs = code.replace(/<\/script/gi, "<\\/script");
@@ -1580,7 +1074,11 @@ function addMarkdown(text, parent = transcript) {
   hydrateWidgets(node);
   return node;
 }
-function addNotice(text, error = false, parent = transcript) { parent.append(el("div", error ? "notice error" : "notice", text)); }
+function addNotice(text, error = false, parent = transcript) {
+  const node = el("div", error ? "notice error" : "notice", text);
+  parent.append(node);
+  return node;
+}
 function avatar(name) {
   const node = el("span", "avatar", name.slice(0, 1));
   node.dataset.agent = name;
@@ -1667,10 +1165,12 @@ function render() {
     }
     empty.append(suggest);
     transcript.append(empty);
+    window.hollowRam?.update(state);
     updateJump();
     return;
   }
   renderMessages(messages, transcript);
+  window.hollowRam?.update(state);
   updateJump();
 }
 
@@ -1686,8 +1186,10 @@ function renderMessages(messages, parent, nested = false) {
   let speaking = nested ? "hollow" : null;
   for (const message of messages) {
     const content = typeof message.content === "string" ? message.content : message.content ? JSON.stringify(message.content) : "";
+    const msgIdx = !nested && typeof message.index === "number" ? String(message.index) : null;
     if (message.role === "user") {
-      addUser(content, parent, nested ? null : message.index ?? null);
+      const row = addUser(content, parent, nested ? null : message.index ?? null);
+      if (msgIdx) row.dataset.msgIndex = msgIdx;
       speaking = null;
     } else if (message.role === "assistant") {
       const name = message.speaker || "hollow";
@@ -1700,10 +1202,16 @@ function renderMessages(messages, parent, nested = false) {
       }
       const stopped = /\n?\[hollow: [^\]]*stopped early[^\]]*\]$/.exec(content);
       const body = stopped ? content.slice(0, stopped.index) : content;
-      if (body.startsWith("[hollow:")) addNotice(body.replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
-      else if (body) addMarkdown(body, parent);
+      if (body.startsWith("[hollow:")) {
+        const n = addNotice(body.replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
+        if (msgIdx) n.dataset.msgIndex = msgIdx;
+      } else if (body) {
+        const m = addMarkdown(body, parent);
+        if (msgIdx) m.dataset.msgIndex = msgIdx;
+      }
       if (stopped) {
-        addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
+        const n = addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
+        if (msgIdx) n.dataset.msgIndex = msgIdx;
         const limit = !nested && message === messages[messages.length - 1] && /stopped after max_steps=(\d+)/.exec(stopped[0]);
         if (limit) addIncomplete(Number(limit[1]), parent);
       }
@@ -1712,6 +1220,7 @@ function renderMessages(messages, parent, nested = false) {
       }
     } else if (message.role === "tool" && tools[message.tool_call_id]) {
       setToolResult(tools[message.tool_call_id], content);
+      if (msgIdx) tools[message.tool_call_id].dataset.msgIndex = msgIdx;
       if (message.subagent?.length) addSubagent(tools[message.tool_call_id], message.subagent);
     }
   }
@@ -1756,7 +1265,6 @@ function liveAppend(fn) {
 }
 
 function onEvent(event) {
-  window.GraphBoard?.onStreamEvent?.(event);
   switch (event.type) {
     case "turn_start":
       closePopovers();
@@ -1829,10 +1337,6 @@ function onEvent(event) {
     case "confirm": {
       const ctx = scope(event);
       if (ctx?.tool) showAsk(ctx.tool, event.id);
-      if (document.body.classList.contains("mode-graph")) {
-        window.GraphBoard?.setMode("chat");
-        toast("Command approval required");
-      }
       break;
     }
     case "confirmed":
@@ -1859,21 +1363,20 @@ function onEvent(event) {
       $("#changes").classList.add("dirty");
       if (live) liveAppend(() => addProfileChange(event.files, live.box));
       break;
+    case "ram_state":
+      if (state && event.ram) {
+        state.ram = event.ram;
+        state.context_tokens = event.ram.summary?.active_tokens ?? state.context_tokens;
+        renderChrome();
+        window.hollowRam?.update(state);
+      }
+      break;
     case "incomplete":
       if (live) liveAppend(() => addIncomplete(event.max_steps, live.box));
       break;
     case "error":
       turnError = event.text;
       if (live) liveAppend(() => addNotice(event.text, true, live.box)); else toast(event.text);
-      break;
-    case "graph_state":
-      if (state) state.graph = event.graph;
-      window.GraphBoard?.update(event.graph, event.event);
-      break;
-    case "mission_state":
-      if (state) state.mission = event.mission;
-      renderMissionCard(event.mission);
-      window.GraphBoard?.onMissionUpdate?.(event.mission);
       break;
     case "idle":
       thinking(false);
@@ -1903,77 +1406,6 @@ async function continueTurn(extra = "") {
 }
 
 const MARK = { added: "A", modified: "M", deleted: "D" };
-function renderMissionCard(m) {
-  if (!live || !m) return;
-  let card = live.box.querySelector(".mcard");
-  if (!card) {
-    card = el("div", "mcard");
-    liveAppend(() => live.box.prepend(card));
-  }
-  const stageOrder = ["plan", "execute", "verify", "done"];
-  const phaseMap = { plan: 0, execute: 1, verify: 2, review: 2, repair: 2, done: 3, failed: 2 };
-  const idx = phaseMap[m.phase] ?? 0;
-  const labels = [
-    ["1. Plan", "plan"],
-    ["2. Execute", "execute"],
-    [m.phase === "review" ? `3. Review (R${m.round})` : m.phase === "repair" ? `3. Repair (R${m.round})` : `3. Verify${m.round ? ` (R${m.round})` : ""}`, "verify"],
-    ["4. Done", "done"],
-  ];
-
-  card.replaceChildren();
-  const head = el("div", "mcard-head");
-  const badge = el("span", `mcard-badge ${m.phase === "done" ? "done" : m.phase === "failed" ? "failed" : ""}`,
-    m.phase === "done" ? "⚡ AUTOPILOT · DONE" : m.phase === "failed" ? "⚡ AUTOPILOT · STOPPED" : `⚡ AUTOPILOT · ${m.phase.toUpperCase()}`);
-  const meta = el("span", "mcard-meta", `${m.elapsed_sec || 0}s · round ${m.round || 0}/${m.max_rounds}`);
-  head.append(badge, meta, el("span", "spacer"));
-  if (state?.graph?.nodes?.length) {
-    const watch = el("button", "ghost", "Watch on Graph →");
-    watch.type = "button";
-    watch.style.padding = "2px 9px";
-    watch.style.fontSize = "11.5px";
-    watch.onclick = () => window.GraphBoard?.setMode("graph");
-    head.append(watch);
-  }
-  card.append(head);
-
-  const stages = el("div", "mcard-steps");
-  labels.forEach(([label], i) => {
-    let cls = "mstage";
-    if (m.phase === "done") cls += " done";
-    else if (m.phase === "failed" && i === idx) cls += " bad";
-    else if (i < idx) cls += " done";
-    else if (i === idx) cls += " active";
-    stages.append(el("div", cls, label));
-  });
-  card.append(stages);
-
-  const body = el("div", "mcard-body");
-  if (m.plan?.steps?.length) {
-    const planEl = el("div", "mcard-plan");
-    for (const s of m.plan.steps) {
-      const done = (m.completed_steps || []).includes(s.id);
-      const running = m.active_step === s.id;
-      const row = el("div", `mplan-row${done ? " done" : running ? " active" : ""}`);
-      row.append(el("span", null, done ? "✓" : running ? "◉" : "○"), el("span", null, s.title));
-      if (s.node) row.append(el("span", "mplan-node", s.node));
-      planEl.append(row);
-    }
-    body.append(planEl);
-  }
-
-  if ((m.checks?.length || 0) + (m.reviews?.length || 0) > 0) {
-    const pills = el("div", "mcard-pills");
-    for (const c of m.checks || []) {
-      const shortCmd = c.command.length > 36 ? c.command.slice(0, 35) + "…" : c.command;
-      pills.append(el("span", `mpill ${c.passed ? "ok" : "bad"}`, `${c.passed ? "PASS" : "FAIL"} ${shortCmd}`));
-    }
-    for (const r of m.reviews || []) {
-      pills.append(el("span", `mpill ${r.verdict === "APPROVE" ? "ok" : "warn"}`, `R${r.round} ${r.reviewer}: ${r.verdict}`));
-    }
-    body.append(pills);
-  }
-  if (body.childNodes.length) card.append(body);
-}
 function addProfileChange(files, parent = transcript) {
   const card = el("div", "pchange");
   const what = el("span", "what", files.map((f) => `${MARK[f.status]} ${f.path}`).join("  "));
@@ -2321,9 +1753,8 @@ function setBusy(on) {
   send.setAttribute("aria-label", send.title);
   send.classList.toggle("stop", on);
   document.body.classList.toggle("busy", on);
-  for (const id of ["#new-session", "#model-btn", "#effort-btn", "#profile-btn", "#confirm", "#clear", "#auto-toggle"]) $(id).disabled = on;
+  for (const id of ["#new-session", "#model-btn", "#effort-btn", "#profile-btn", "#confirm", "#clear"]) $(id).disabled = on;
   $("#sessions").querySelectorAll("button").forEach((b) => { b.disabled = on; });
-  window.GraphBoard?.onBusyChange(on);
 }
 
 async function load() {
@@ -2335,7 +1766,6 @@ async function load() {
   }
   renderChrome();
   setBusy(state.busy);
-  window.GraphBoard?.update(state.graph);
   if (!state.busy || !live) keepBottom(() => {
     render();
     if (turnError && !state.busy) addNotice(turnError, true);
@@ -2351,7 +1781,6 @@ async function loadOptions() {
     options = await api("/api/options");
   } catch { /* the model list is optional */ }
   optionsLoading = false;
-  window.GraphBoard?.onOptionsLoaded?.();
   if (state) {
     renderChrome();
     if (!state.messages.length) render();
@@ -2417,7 +1846,6 @@ function autosize() {
 }
 
 const SLASH_META = [
-  { cmd: "/auto", desc: "Autopilot: plan, build, verify & review a goal end-to-end", insert: "/auto " },
   { cmd: "/new", desc: "Start a fresh session", instant: true },
   { cmd: "/clear", desc: "Clear this session's conversation", instant: true },
   { cmd: "/model", desc: "Switch model (or open model picker)", insert: "/model " },
@@ -2427,7 +1855,11 @@ const SLASH_META = [
   { cmd: "/diff", desc: "Inspect recent profile changes", instant: true },
   { cmd: "/undo", desc: "Revert the latest profile change", instant: true },
   { cmd: "/continue", desc: "Continue an incomplete turn", instant: true },
-  { cmd: "/graph", desc: "Open the Architecture Build Board (or build/verify)", instant: true },
+  { cmd: "/ram", desc: "Toggle Working Memory (RAM) dock", instant: true },
+  { cmd: "/mount", desc: "Mount a live workspace file into RAM", insert: "/mount " },
+  { cmd: "/pin", desc: "Pin a working-memory note into RAM", insert: "/pin " },
+  { cmd: "/dedupe", desc: "Mute stale duplicate file reads (0 tokens)", instant: true },
+  { cmd: "/xray", desc: "Inspect the exact API payload sent to the model", instant: true },
   { cmd: "/agents", desc: "Show available delegate agents", instant: true },
 ];
 let acItems = [];
@@ -2496,7 +1928,6 @@ $("#send").onclick = () => busy ? stopTurn() : submit();
 setBusy(false);
 
 const SLASH = {
-  "/auto": (v) => v ? startMission(v) : toggleAuto(true),
   "/new": () => command("new_session"),
   "/clear": () => command("clear"),
   "/resume": (v) => command("resume", v),
@@ -2504,11 +1935,16 @@ const SLASH = {
   "/agents": () => toast("Delegates: " + (state.delegates || []).map((a) => `${a.name}${a.available ? " (ready)" : " (not installed)"}`).join(" · ")),
   "/undo": () => undoProfile(),
   "/continue": (v) => continueTurn(v),
-  "/graph": (v) => {
-    const [sub, id] = v.split(/\s+/).filter(Boolean);
-    window.GraphBoard?.setMode("graph");
-    if (sub === "verify") api("/api/graph/verify", { id: id || null }).then((r) => window.GraphBoard?.update(r.graph)).catch((e) => toast(e.message));
-    else if (sub === "build") api("/api/graph/build", { id: id || null, cascade: true }).catch((e) => toast(e.message));
+  "/ram": () => window.hollowRam?.toggleDock(),
+  "/xray": () => window.hollowRam?.openXray(),
+  "/dedupe": () => window.hollowRam?.mutate({ action: "dedupe_reads" }),
+  "/mount": (v) => v ? window.hollowRam?.mutate({ action: "mount_file", path: v }) : window.hollowRam?.toggleDock(),
+  "/pin": (v) => {
+    if (!v) return window.hollowRam?.toggleDock();
+    const sep = v.indexOf("::");
+    const title = sep >= 0 ? v.slice(0, sep).trim() : "Note";
+    const content = sep >= 0 ? v.slice(sep + 2).trim() : v;
+    return window.hollowRam?.mutate({ action: "upsert_note", title, content, pinned: true });
   },
   "/model": (v) => v ? command("model", v) : togglePopover(0),
   "/effort": (v) => v ? command("effort", v) : togglePopover(1),
@@ -2519,30 +1955,6 @@ const SLASH = {
     return command("profile", parts[0]);
   },
 };
-
-let autoMode = false;
-try { autoMode = localStorage.getItem("hollow-auto") === "1"; } catch {}
-function toggleAuto(force) {
-  autoMode = typeof force === "boolean" ? force : !autoMode;
-  try { localStorage.setItem("hollow-auto", autoMode ? "1" : "0"); } catch {}
-  const btn = $("#auto-toggle");
-  btn?.classList.toggle("on", autoMode);
-  btn?.setAttribute("aria-pressed", String(autoMode));
-  $(".composer")?.classList.toggle("auto-mode", autoMode);
-  input.placeholder = autoMode
-    ? "⚡ Autopilot: give hollow a rough goal — it plans, builds, verifies & reviews autonomously…"
-    : "Message hollow…";
-}
-$("#auto-toggle")?.addEventListener("click", () => toggleAuto());
-toggleAuto(autoMode);
-
-async function startMission(goal) {
-  try {
-    await api("/api/mission", { goal });
-  } catch (e) {
-    toast(e.message);
-  }
-}
 
 async function submit() {
   closeAc();
@@ -2555,8 +1967,7 @@ async function submit() {
     return SLASH[word](text.slice(word.length).trim(), rest);
   }
   try {
-    if (autoMode) await api("/api/mission", { goal: text });
-    else await api("/api/send", { text });
+    await api("/api/send", { text });
     input.value = "";
     autosize();
   } catch (e) {
@@ -2570,7 +1981,6 @@ async function stopTurn() {
 // global shortcuts
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    window.GraphBoard?.closeInspector?.();
     $("#diffview").classList.remove("show");
     $("#sidebar").classList.remove("open");
     closeWidgetModal();
@@ -2622,19 +2032,26 @@ $("#menu").onclick = toggleSidebar;
 $("#scrim").onclick = () => { $("#sidebar").classList.remove("open"); syncSidebarButton(); };
 $("#sessions").addEventListener("click", () => { $("#sidebar").classList.remove("open"); syncSidebarButton(); });
 
+window.hollowApp = {
+  api,
+  toast,
+  getState: () => state,
+  setState: (next) => {
+    state = next;
+    renderChrome();
+    render();
+  },
+  isBusy: () => busy,
+  refresh: load,
+  icons: ICON,
+};
+
 if (!token) fatal();
 else {
-  window.GraphBoard?.init({
-    api,
-    toast,
-    stop: stopTurn,
-    isBusy: () => busy,
-    getOptions: () => options,
-    getDefaultModel: () => state?.model || "",
-  });
   listen();
   loadOptions();
 }
 </script>
+<script src="ram.js"></script>
 </body>
 </html>

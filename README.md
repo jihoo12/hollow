@@ -16,7 +16,8 @@ src/
   ui.ts        # where a turn's output goes: the terminal or the web UI
   sessions.ts  # per-session model/effort/profile resolution, running a turn
   agent.ts     # agent loop (call the model → run tools, repeat)
-  context.ts   # the context tool the AI uses to edit its own context
+  context.ts   # shared context / Working Memory (RAM) tool for both user and AI
+  ram.ts       # Live File Slots, Pinned Notes, 0-token mute/dedupe, prompt cache frontier
   checkpoints.ts # profile snapshots before each turn, /diff and /undo
   evals.ts     # --eval: run task files against profiles
   delegates.ts # external CLI delegates (claude, agy) invoked by hollow's task tool
@@ -126,15 +127,17 @@ hollow always owns the conversation end-to-end. If the `claude` (Claude Code) or
 - Configure delegate CLIs in the profile's `config.json`: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. When `readonly: true` is requested, hollow passes `--permission-mode plan` (for `claude`) or `--mode plan --sandbox` (for `agy`).
 - `/agents` lists which delegate agents are available and configured.
 
-## Context management (by the AI)
+## Context & Working Memory (RAM) — WYSIWYG Direct Manipulation
 
-The harness never trims or summarizes the conversation on its own. Instead it gives the model a built-in `context` tool and leaves context management to it.
+The harness never silently trims or summarizes the conversation. Instead, **you and the model share direct, transparent control over Working Memory (RAM)**:
 
-- `list`: each message's index, role, size and preview, plus a script-aware estimated total token count
-- `show`: one message in full
-- `set`: rewrite one message (e.g. cut a large tool output down to what still matters)
-- `replace`: swap a contiguous range of messages for one summary note, or remove it if no content is given
-- `batch`: apply multiple non-overlapping `set`/`replace` edits atomically from highest index to lowest (prevents index shifts and preserves prompt caching)
+- **Live File Slots:** Mount workspace files into RAM so they are read fresh from disk before each model call (with optional line ranges). Instead of accumulating stale `read` copies, unmount a file in one click to free its tokens at 0 LLM cost (`Ctrl/⌘J` RAM dock in `--web`, `/mount <path> [start-end]` in REPL, or `context(action="mount", path="...")` by the model).
+- **Pinned Notes:** Editable working-memory cards (goals, invariants, constraints) kept in the prompt-cached prefix (`/pin`, `context(action="pin", ...)`).
+- **0-Token Controls & Prompt Cache Frontier:**
+  - The top **RAM Flamebar** visualizes every block in the model's context proportionally alongside the live **Prompt Cache Frontier** (`⚡`, tracked via exact hash-prefix matching).
+  - Every block supports **Mute / Restore** (0-token reversible exclusion with strict `tool_call`/`tool_call_id` pairing), **Edit RAM** (in-place WYSIWYG editing without re-running), **`read` → Live File promotion**, **Dedupe stale reads**, **Keep code, drop detour** (mute a detour while keeping disk changes + pinning a `git diff --stat` checkpoint), and **X-Ray** (inspect the exact API payload sent to the model).
+- **`context` tool:** In addition to `list`, `show`, `set`, `replace`, and `batch`, the model can invoke `ram`, `mount`, `unmount`, `pin`, `unpin`, `mute`, `unmute`, and `dedupe`.
+- **REPL commands:** `/ram`, `/mount`, `/unmount`, `/pin`, `/mute`, `/unmute`, `/dedupe`, `/context`.
 
 There is also a `task` tool: the model hands a self-contained job (a broad search, a question about the code, a well-specified change) to a sub-agent that starts with an empty context and has the same tools except `task`. Multiple `readonly: true` `task` calls in one step run in parallel (write-capable tasks run sequentially to prevent workspace races), and `hollow` sub-agents support per-call `effort` and `config.json` `"subagent": {"model", "effort"}` routing. Only the sub-agent's final report comes back into the conversation, but you watch the sub-agent work: in the web UI its text and tool calls stream inside the `task` call (open while it runs), and its work is saved with the session so it is there after a reload; the terminal shows it between `┌─ task:` and `└─ task done`. Sub-agents claude starts with its own Task tool are shown the same way. `--confirm` and Stop apply to them too.
 

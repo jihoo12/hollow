@@ -56,16 +56,14 @@ Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token),
 | GET | `/api/options` | | `{models: [{slug, name, efforts?}], efforts: [...], error?}`: what the account offers (may be slow) |
 | GET | `/api/events` | | server-sent events (below) |
 | POST | `/api/send` | `{text}` | 202 `{ok: true}`: starts a turn |
-| POST | `/api/mission` | `{goal, reviewer?, max_rounds?}` | 202 `{ok: true}`: starts an autonomous Autopilot mission (streams `mission_state` + `graph_state` events) |
 | POST | `/api/edit` | `{index, text}` | 202 `{ok: true}`: replaces the user message at `index` and everything after it, then runs `text` |
 | GET | `/api/profile_diff` | | `{since: {created, label} \| null, files: [{path, status, diff}]}`: what `undo` would revert |
 | POST | `/api/stop` | `{}` | `{stopping: bool}`: interrupts the turn (progress is saved) |
 | POST | `/api/confirm` | `{id, allow}` | 200 or 409: answers a `confirm` event |
 | POST | `/api/command` | `{action, value}` | the new state object (with `message` when the command reports something) |
-| GET | `/api/graph` | | `{graph}`: refreshed Architecture DAG (`.hollow/graph.json`) or `null` |
-| POST | `/api/graph/build` | `{id?, instruction?, cascade?, force?}` | 202 `{ok: true}`: starts an incremental DAG build (streams `graph_state` events) |
-| POST | `/api/graph/verify` | `{id?}` | `{graph, results}`: deterministic 0-token verification of one or all nodes |
-| POST | `/api/graph/node` | `{node}` | `{graph}`: updates a node's contract/owns/verify/routing and refreshes downstream staleness |
+| GET | `/api/ram/payload` | | Full WYSIWYG Working Memory snapshot including the exact `payload` array sent to the model |
+| GET | `/api/ram/files?q=` | | `{files: [...]}`: workspace-relative file paths for mounting Live File Slots |
+| POST | `/api/ram` | `{action, ...}` | Direct Working Memory mutation (`mount_file`, `unmount`, `toggle_slot_mute`, `toggle_slot_pin`, `upsert_note`, `mute_message`, `mute_range`, `edit_message`, `delete_message`, `promote_read`, `dedupe_reads`, `mute_bulky`, `keep_code_drop_detour`, `unmute_all`); returns updated state |
 
 Commands (`action`, with `value` as a string): `model` (name, empty = default), `effort` (none, low,
 medium, high, xhigh, max, default), `profile` (switch), `new_profile` (copy the current profile under a new
