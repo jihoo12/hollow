@@ -25,7 +25,7 @@ function setup(t: TestContext) {
 test("the bundled default profile prompt", async (t) => {
   setup(t);
   delete process.env.HOLLOW_PROFILES_DIR;
-  const bundled = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
+  const bundled = path.join(profiles.BUNDLED_PROFILES_DIR, "default");
   const prompt = await profiles.loadSystemPrompt(cli.parseArgs([]));
   assert.ok(prompt.startsWith("You are hollow"));
   assert.ok(prompt.includes(`profile "default" at ${bundled}`));
@@ -50,7 +50,7 @@ test("the bundled default profile prompt", async (t) => {
 test("a missing default profile starts as a copy of the bundled one", async (t) => {
   const { profilesDir } = setup(t);
   const saved = profiles.starter.dir;
-  profiles.starter.dir = path.join(profiles.DEFAULT_PROFILES_DIR, "default");
+  profiles.starter.dir = path.join(profiles.BUNDLED_PROFILES_DIR, "default");
   t.after(() => void (profiles.starter.dir = saved));
   await profiles.loadSystemPrompt(cli.parseArgs([]));
   assert.ok(fs.statSync(path.join(profilesDir, "default", "tools", "edit.ts")).isFile());
@@ -58,7 +58,7 @@ test("a missing default profile starts as a copy of the bundled one", async (t) 
 
 test("file tools: read, write and edit", async (t) => {
   const root = tempDir(t);
-  const { handlers } = await tools.loadTools(path.join(profiles.DEFAULT_PROFILES_DIR, "default"));
+  const { handlers } = await tools.loadTools(path.join(profiles.BUNDLED_PROFILES_DIR, "default"));
   const ctx = { cwd: root, timeout: 5, log: () => {} };
   const call = async (name: string, args: Record<string, unknown>) => String(await handlers[name](args, ctx));
   assert.match(await call("write", { path: "sub/a.txt", content: "one\ntwo\nthree\ntwo\n" }), /created .*a\.txt \(4 lines/);

@@ -32,7 +32,18 @@ evals/         # --eval용 예시 과제
 test/
 ```
 
-Node.js 24 이상이 필요합니다. TypeScript 소스를 빌드 없이 바로 실행합니다. 저장소 루트에서 `node src/main.ts`로 실행하거나, `npm link`를 한 번 해 두면 `hollow` 명령으로 쓸 수 있습니다. 아래 예시는 `hollow`로 적었습니다.
+## 설치
+
+Node.js 24 이상이 필요합니다.
+
+```bash
+npm install -g @jihoo12/hollow   # `hollow` 명령이 생깁니다
+npx @jihoo12/hollow              # 설치 없이 바로 써 보기
+```
+
+npm으로 설치하면 프로필은 `~/.hollow/profiles`에 있습니다(처음 실행할 때 `default` 프로필이 복사됩니다). 그래서 AI가 고친 하네스가 업데이트 후에도 남아 있습니다. 다른 곳에 두려면 `HOLLOW_PROFILES_DIR`를 설정하거나 `--profiles-dir`를 쓰세요.
+
+저장소를 클론해서 쓸 때는 TypeScript 소스를 빌드 없이 바로 실행합니다. 저장소 루트에서 `node src/main.ts`로 실행하거나, `npm link`를 한 번 해 두면 `hollow` 명령으로 쓸 수 있고, 프로필은 저장소의 `profiles/`에 그대로 있습니다. (Node는 `node_modules` 안의 파일에서 타입을 제거해 주지 않기 때문에, npm 패키지에는 배포할 때 컴파일한 JavaScript가 들어갑니다.) 아래 예시는 `hollow`로 적었습니다.
 
 ## 실행과 인증
 

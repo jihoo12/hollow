@@ -376,7 +376,7 @@ test("web API: /api/canvas/*, scoped worker bridge token, RAM mount_canvas, and 
 });
 
 test("default profile research tools (web_search, web_fetch) load cleanly and block SSRF", async () => {
-  const loaded = await tools.loadTools(path.join(profiles.DEFAULT_PROFILES_DIR, "default"));
+  const loaded = await tools.loadTools(path.join(profiles.BUNDLED_PROFILES_DIR, "default"));
   assert.deepEqual(loaded.errors, []);
   assert.ok("web_search" in loaded.handlers);
   assert.ok("web_fetch" in loaded.handlers);

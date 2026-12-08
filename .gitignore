@@ -2,3 +2,4 @@
 .hollow/
 node_modules/
 profiles/.snapshots/
+dist/

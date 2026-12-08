@@ -1,20 +1,53 @@
 {
-  "name": "hollow",
+  "name": "@jihoo12/hollow",
   "version": "0.2.0",
   "description": "A lightweight AI agent harness on Node.js alone: no dependencies, no build step",
   "license": "Apache-2.0",
+  "author": "jihoo12",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jihoo12/hollow.git"
+  },
+  "homepage": "https://github.com/jihoo12/hollow#readme",
+  "bugs": {
+    "url": "https://github.com/jihoo12/hollow/issues"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "harness",
+    "llm",
+    "cli",
+    "openai",
+    "chatgpt",
+    "self-modifying"
+  ],
   "type": "module",
   "bin": {
     "hollow": "bin/hollow.mjs"
   },
+  "files": [
+    "bin/",
+    "dist/",
+    "profiles/default/",
+    "evals/",
+    "README.ko.md"
+  ],
   "engines": {
     "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "start": "node src/main.ts",
     "test": "node --test \"test/*.test.ts\"",
     "check": "tsc -p .",
-    "desktop": "npm --prefix desktop start --"
+    "desktop": "npm --prefix desktop start --",
+    "build": "node scripts/build.mjs",
+    "prepack": "node scripts/build.mjs",
+    "postpack": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "prepublishOnly": "npm run check && npm test"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

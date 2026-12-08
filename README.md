@@ -32,7 +32,18 @@ evals/         # example task files for --eval
 test/
 ```
 
-hollow needs Node.js 24 or newer, which runs the TypeScript sources directly. Run `node src/main.ts` from the repository root, or run `npm link` once to get a `hollow` command. The examples below use `hollow`.
+## Install
+
+hollow needs Node.js 24 or newer.
+
+```bash
+npm install -g @jihoo12/hollow   # gives you the `hollow` command
+npx @jihoo12/hollow              # or try it without installing
+```
+
+Installed from npm, your profiles live in `~/.hollow/profiles` (the `default` profile is copied there on first run), so the AI's edits to its own harness survive updates. Set `HOLLOW_PROFILES_DIR` or pass `--profiles-dir` to keep them elsewhere.
+
+From a checkout, Node runs the TypeScript sources directly with no build step: run `node src/main.ts` from the repository root, or `npm link` once to get a `hollow` command. Profiles then stay in the repository's `profiles/`. (The npm package ships JavaScript compiled at publish time, because Node will not strip types from files under `node_modules`.) The examples below use `hollow`.
 
 ## Running and authentication
 

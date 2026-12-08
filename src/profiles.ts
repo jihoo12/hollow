@@ -14,7 +14,15 @@ import { errorText, isRecord } from "./types.ts";
 
 export const CORE_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const WEB_DIR = path.join(CORE_DIR, "web");
-export const DEFAULT_PROFILES_DIR = path.join(path.dirname(CORE_DIR), "profiles");
+/** The profiles shipped with hollow: the starting point for a new "default" profile. */
+export const BUNDLED_PROFILES_DIR = path.join(path.dirname(CORE_DIR), "profiles");
+/**
+ * Installed from npm, the package sits under node_modules: read-only for many users, replaced on every
+ * update, and Node will not run the profile's .ts tools from there. Profiles then live in ~/.hollow/profiles.
+ * Run from a checkout, they stay in the repository's profiles/.
+ */
+export const INSTALLED = CORE_DIR.split(path.sep).includes("node_modules");
+export const DEFAULT_PROFILES_DIR = INSTALLED ? path.join(os.homedir(), ".hollow", "profiles") : BUNDLED_PROFILES_DIR;
 export const DEFAULT_PROFILE = "default";
 export const FALLBACK_PROMPT = "You are a helpful assistant with a bash tool. Use it when needed.";
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -24,7 +32,7 @@ const SKIP_COPY = new Set(["node_modules", "__pycache__", ".snapshots"]);
  * What a missing "default" profile starts as: a copy of the bundled default profile (prompt and file tools).
  * Tests set dir to null to start from the one-line fallback prompt.
  */
-export const starter: { dir: string | null } = { dir: path.join(DEFAULT_PROFILES_DIR, DEFAULT_PROFILE) };
+export const starter: { dir: string | null } = { dir: path.join(BUNDLED_PROFILES_DIR, DEFAULT_PROFILE) };
 
 /** Fill {{name}} placeholders; unknown names are left as they are. */
 export function renderTemplate(text: string, vars: Record<string, string>): string {
