@@ -73,8 +73,11 @@ test("the API needs the token and a local Host header", async (t) => {
 
 test("a turn streams events and saves the session", async (t) => {
   const { app, request } = await setup(t);
-  fakeChat(t, (messages, options) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => void (release = resolve));
+  fakeChat(t, async (messages, options) => {
     if (messages.at(-1)!.role === "user") return { content: null, tool_calls: [toolCall("c1")] };
+    await gate;
     options.onText!("done");
     return { content: "done" };
   });
@@ -84,6 +87,7 @@ test("a turn streams events and saves the session", async (t) => {
   assert.equal(busy.status, 409);
   assert.match(busy.body.error, /busy/);
   assert.equal((await request("POST", "/api/send", { text: "again" })).status, 409);
+  release();
   await app.running;
   assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "text", "text_end", "idle"]);
   assert.match(events[2].result, /hi/);
