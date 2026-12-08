@@ -9,7 +9,7 @@
 
   const icon = (paths, size = 18) =>
     `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
-  const arrow = icon('<path d="M7 17 17 7M7 7h10v10"/>', 15);
+  const arrow = icon('<path d="M5 12h14M13 6l6 6-6 6"/>', 16);
   const actions = [
     [
       "Explore this project",
@@ -46,37 +46,12 @@
   const home = document.createElement("template");
   home.innerHTML = `
     <section class="studio-hero" aria-labelledby="studio-title">
-      <div class="studio-intro">
-        <p class="studio-kicker"><span></span> YOUR LOCAL AI WORKSPACE</p>
-        <h1 id="studio-title">What should we<br>build <em>today?</em></h1>
-        <p class="studio-description">Explore a codebase, sketch an idea, or build something together. Start with a prompt below or write your own.</p>
-      </div>
-      <div class="studio-art" aria-hidden="true">
-        <svg viewBox="0 0 280 240" fill="none">
-          <defs>
-            <pattern id="studio-grid" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0v16" stroke="currentColor" stroke-opacity=".12"/></pattern>
-            <radialGradient id="studio-fade"><stop offset=".48" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
-            <mask id="studio-grid-mask"><rect width="280" height="240" fill="url(#studio-fade)"/></mask>
-            <linearGradient id="studio-ink" x1="63" y1="53" x2="215" y2="205" gradientUnits="userSpaceOnUse"><stop stop-color="var(--accent-2)"/><stop offset=".58" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-text)"/></linearGradient>
-          </defs>
-          <rect width="280" height="240" fill="url(#studio-grid)" mask="url(#studio-grid-mask)"/>
-          <g stroke="currentColor" opacity=".22">
-            <path d="M140 20v200M40 120h200" stroke-dasharray="2 5"/>
-            <circle cx="140" cy="120" r="91" stroke-dasharray="2 5"/>
-            <path d="M47 46h12m-6-6v12M218 190h12m-6-6v12M211 45h12m-6-6v12M52 192h12m-6-6v12"/>
-          </g>
-          <g stroke="url(#studio-ink)" stroke-width="1.1">
-            ${[0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165].map((angle) => `<ellipse cx="140" cy="120" rx="76" ry="38" transform="rotate(${angle} 140 120)"/>`).join("")}
-            <circle cx="140" cy="120" r="76" opacity=".45"/>
-          </g>
-          <circle cx="140" cy="120" r="3" fill="currentColor"/>
-          <circle cx="204" cy="79" r="4" fill="currentColor" stroke="var(--bg)" stroke-width="2"/>
-          <circle cx="80" cy="167" r="4" fill="currentColor" stroke="var(--bg)" stroke-width="2"/>
-        </svg>
-      </div>
+      <span class="studio-orb" aria-hidden="true"><span></span></span>
+      <p class="studio-kicker"><i></i>Local AI workspace</p>
+      <h1 id="studio-title">What should we<br><em>build today?</em></h1>
+      <p class="studio-description">Explore a codebase, sketch an idea, or build something together. Pick a starting point or write your own.</p>
     </section>
-    <section class="studio-starters" aria-labelledby="studio-starter-title">
-      <div class="studio-rule"><h2 id="studio-starter-title">START WITH A PROMPT</h2></div>
+    <section class="studio-starters" aria-label="Starter prompts">
       <div class="studio-cards"></div>
     </section>`;
 
@@ -102,6 +77,12 @@
         input.dispatchEvent(new Event("input", { bubbles: true }));
         input.focus();
       });
+      // Pointer-following spotlight and gradient border (see .studio-card::before/::after).
+      button.addEventListener("pointermove", (event) => {
+        const box = button.getBoundingClientRect();
+        button.style.setProperty("--mx", `${event.clientX - box.left}px`);
+        button.style.setProperty("--my", `${event.clientY - box.top}px`);
+      });
       cards.append(button);
     }
   }
@@ -110,7 +91,7 @@
   if (brand && !brand.querySelector(".studio-wordmark")) {
     const name = document.createElement("div");
     name.className = "studio-wordmark";
-    name.innerHTML = "<strong>hollow</strong><small>LOCAL WORKSPACE</small>";
+    name.innerHTML = "<strong>hollow</strong>";
     for (const node of brand.childNodes) {
       if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() === "hollow") {
         node.replaceWith(name);
@@ -125,6 +106,13 @@
     crumb.className = "studio-crumb";
     crumb.innerHTML = 'Workspace <span aria-hidden="true">/</span>';
     title.before(crumb);
+  }
+  const theme = document.querySelector("main > header #theme");
+  if (theme && !theme.previousElementSibling?.classList.contains("studio-sep")) {
+    const sep = document.createElement("span");
+    sep.className = "studio-sep";
+    sep.setAttribute("aria-hidden", "true");
+    theme.before(sep);
   }
   input.setAttribute("aria-label", "Message hollow");
   document.querySelector("#menu")?.setAttribute("aria-controls", "sidebar");
