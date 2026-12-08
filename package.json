@@ -1,6 +1,6 @@
 {
   "name": "@jihoo12/hollow",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A lightweight AI agent harness on Node.js alone: no dependencies, no build step",
   "license": "Apache-2.0",
   "author": "jihoo12",
@@ -30,6 +30,7 @@
     "bin/",
     "dist/",
     "profiles/default/",
+    "profiles/bare/",
     "evals/",
     "README.ko.md"
   ],

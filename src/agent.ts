@@ -198,7 +198,7 @@ async function recoverContext(messages: Message[], send: Send, options: TurnOpti
   const before = context.estimateTokens(messages);
   out.notice(`the conversation (~${before.toLocaleString("en-US")} tokens) no longer fits the model; asking it to prune`);
   const handlers: Handlers = { context: context.makeHandler(messages, true) };
-  const view: Message[] = [{ role: "user", content: recoveryPrompt(messages, options.prompt) }];
+  const view: Message[] = [{ role: "user", content: recoveryPrompt(messages, options.disablePrompts ? noPrompts : options.prompt) }];
   if (messages[0]?.role === "system") view.unshift(messages[0]);
   for (let step = 0; step < RECOVERY_STEPS; step++) {
     const reply = await send(view, [context.SPEC], () => {});
@@ -221,6 +221,7 @@ async function recoverContext(messages: Message[], send: Send, options: TurnOpti
 }
 
 async function wrapUpMaxSteps(messages: Message[], send: Send, maxSteps: number, options: TurnOptions): Promise<string> {
+  if (options.disablePrompts) return "";
   const promptText = (options.prompt ?? noPrompts)("max-steps", { max_steps: String(maxSteps) }) || DEFAULT_MAX_STEPS_PROMPT;
   const view: Message[] = [...messages, { role: "user", content: promptText }];
   const out = ui.current();
@@ -297,6 +298,8 @@ export interface TurnOptions {
   depth?: number;
   /** The profile's prompts/<name>.md (subagent, delegate, recovery, context-warn, max-steps). */
   prompt?: PromptFn;
+  /** Disable all harness-injected prompts (max-steps wrap-up, readonly note, delegate/subagent/swarm notes). */
+  disablePrompts?: boolean;
   /** External coding agents (claude, agy) that the task/swarm tools may delegate to. */
   delegates?: DelegateAccess;
   /** Shared Live Working Memory (RAM) slots and cache-prefix tracking. */
@@ -339,10 +342,12 @@ async function runTask(
       return `[error] unknown agent '${target}'. Choose 'hollow', 'claude', or 'agy'.`;
     }
     const config: AgentConfig = options.delegates?.config(target) ?? { command: target, model: null, args: [] };
-    const note = (options.prompt ?? noPrompts)("delegate", {
-      name: target,
-      mode: readonly ? "read-only (do not modify files)" : "read-write",
-    });
+    const note = options.disablePrompts
+      ? ""
+      : (options.prompt ?? noPrompts)("delegate", {
+          name: target,
+          mode: readonly ? "read-only (do not modify files)" : "read-write",
+        });
     return runDelegateTask(target, prompt, {
       config,
       cwd: options.cwd ?? process.cwd(),
@@ -361,8 +366,8 @@ async function runTask(
   const subEffort = rawEffort || options.subagentEffort || options.effort || null;
   const subCacheKey = options.promptCacheKey ? `${options.promptCacheKey}:sub` : null;
 
-  const baseNote = (options.prompt ?? noPrompts)("subagent");
-  const readonlyNote = readonly ? "Read-only task: do not modify files; inspect and report only." : "";
+  const baseNote = options.disablePrompts ? "" : (options.prompt ?? noPrompts)("subagent");
+  const readonlyNote = !options.disablePrompts && readonly ? "Read-only task: do not modify files; inspect and report only." : "";
   const note = [baseNote, readonlyNote].filter(Boolean).join("\n\n");
   const withNote = (text: string) => [text, note].filter(Boolean).join("\n\n");
   const messages: Message[] = buildInitialMessages(withNote(system));
@@ -446,7 +451,7 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
           baseUrl: options.baseUrl, apiKey: options.apiKey, model: options.model, tools: specs, effort, onText, signal,
         });
   };
-  const startLen = messages.length;
+  let startLen = messages.length;
   let stepTools: ToolSpec[] = tools.TOOLS;
   let handlers: Handlers = {};
   let stepHooks: LoadedHook[] = [];
@@ -467,11 +472,14 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       seenBatches: canvasAccess.seenBatches,
       parentSignal: signal,
       delegateConfig: (name) => options.delegates?.config(name) ?? { command: name, model: null, args: [] },
+      disablePrompts: options.disablePrompts,
       delegatePromptNote: (name, ro) =>
-        (options.prompt ?? noPrompts)("delegate", {
-          name,
-          mode: ro ? "read-only (do not modify files)" : "read-write",
-        }),
+        options.disablePrompts
+          ? ""
+          : (options.prompt ?? noPrompts)("delegate", {
+              name,
+              mode: ro ? "read-only (do not modify files)" : "read-write",
+            }),
       onCanvasApplied: canvasAccess.onApplied,
       onSwarmChange: swarmAccess.onSwarmChange,
       canvasBridge: swarmAccess.canvasBridge,
@@ -558,8 +566,11 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
         stepTools = loaded.specs;
         handlers = loaded.handlers;
         stepHooks = loaded.hooks ?? [];
-        if (loaded.system && messages.length && messages[0].role === "system") {
-          messages[0] = { role: "system", content: loaded.system };
+        if (loaded.system) {
+          if (messages.length && messages[0].role === "system") messages[0] = { role: "system", content: loaded.system };
+        } else if (messages.length && messages[0].role === "system") {
+          messages.shift();
+          if (!progressed && startLen > 0) startLen--;
         }
       }
       const stepHandlers: Handlers = {
@@ -678,7 +689,7 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       const activeView = ramAccess
         ? ram.composeModelView(messages, ramAccess.slots, cwd, false, canvasAccess?.canvas).payload
         : messages;
-      const footer = contextFooter(activeView, msg.usage?.input_tokens, contextWarn, options.prompt);
+      const footer = options.disablePrompts ? "" : contextFooter(activeView, msg.usage?.input_tokens, contextWarn, options.prompt);
       if (footer) {
         const last = messages[messages.length - 1];
         messages[messages.length - 1] = { ...last, content: (last.content ?? "") + footer };

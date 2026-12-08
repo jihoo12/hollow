@@ -15,3 +15,5 @@ A value can span lines: write `key: |` and indent the following lines by two spa
 Files starting with `_` and this README are skipped.
 
 For an example that grades the tests an agent writes, see [Testbench](testbench/README.md).
+
+For paired diagnosis-only and repair tasks, see [Explain vs fix](intent/README.md).

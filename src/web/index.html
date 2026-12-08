@@ -540,7 +540,7 @@ footer { padding: 0 20px 14px; }
 </main>
 <div id="toast"></div>
 <div id="diffview"><div class="panel">
-  <div class="top"><h3>Profile changes</h3><span class="since"></span><button class="ghost" id="undo">Undo these changes</button><button class="ghost" id="diff-close">Close</button></div>
+  <div class="top"><h3>Profile changes</h3><span class="since"></span><button class="ghost" id="undo">Undo latest profile changes</button><button class="ghost" id="diff-close">Close</button></div>
   <div class="body"></div>
 </div></div>
 <div id="widgetview"><div class="panel">
@@ -1440,7 +1440,7 @@ function addProfileChange(files, parent = transcript) {
   const what = el("span", "what", files.map((f) => `${MARK[f.status]} ${f.path}`).join("  "));
   const view = el("button", "ghost", "View diff");
   view.onclick = showDiff;
-  const undo = el("button", "ghost", "Undo");
+  const undo = el("button", "ghost", "Undo latest profile changes");
   undo.onclick = undoProfile;
   const title = el("strong", null, "Profile changed");
   card.append(title, what, view, undo);
@@ -1471,7 +1471,7 @@ async function showDiff() {
   view.classList.add("show");
 }
 async function undoProfile() {
-  if (!confirm("Put the profile back as it was before these changes?")) return;
+  if (!confirm("Restore the active profile’s tracked files to their previous checkpoint? This won’t undo chat messages or changes outside the profile.")) return;
   $("#diffview").classList.remove("show");
   try {
     const data = await api("/api/command", { action: "undo" });

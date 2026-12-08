@@ -51,9 +51,23 @@ export function profilePrompt(profile: string, name: string, vars: Record<string
   return isFile(file) ? renderTemplate(fs.readFileSync(file, "utf8"), vars).trim() : "";
 }
 
+/** True if config.json explicitly disables all system/situational/injected prompts ("prompts": false). */
+export function promptsDisabled(config: Record<string, unknown>): boolean {
+  return config.prompts === false;
+}
+
+/** True if config.json explicitly disables guard hooks ("hooks": false). */
+export function hooksDisabled(config: Record<string, unknown>): boolean {
+  return config.hooks === false;
+}
+
 /** The profile's prompts/*.md, for the agent loop and delegated tasks. */
 export function makePrompts(args: ProfileArgs, session?: Session | null): PromptFn {
-  return (name, vars) => profilePrompt(profileDir(args, session), name, vars);
+  return (name, vars) => {
+    const dir = profileDir(args, session);
+    if (promptsDisabled(readConfig(dir).config)) return "";
+    return profilePrompt(dir, name, vars);
+  };
 }
 
 const WORKSPACE_GUIDES = ["AGENTS.md", "HOLLOW.md", "CLAUDE.md", "README.md", "README.ko.md"];
@@ -167,12 +181,19 @@ export function profileDir(args: ProfileArgs, session?: Session | null): string 
   if (!PROFILE_NAME.test(name)) throw new Error(`Invalid profile name '${name}'.`);
   const dir = path.resolve(args.profilesDir, name);
   if (!isDirectory(dir)) {
-    if (name !== DEFAULT_PROFILE) throw new Error(`Profile '${name}' not found. Create it with /profile new ${name}.`);
-    if (starter.dir && isFile(path.join(starter.dir, "PROMPT.md"))) {
-      fs.cpSync(starter.dir, dir, { recursive: true, filter: (file) => !SKIP_COPY.has(path.basename(file)) });
-    } else {
+    const source =
+      name === DEFAULT_PROFILE
+        ? starter.dir
+        : starter.dir
+          ? path.join(BUNDLED_PROFILES_DIR, name)
+          : null;
+    if (source && isFile(path.join(source, "PROMPT.md"))) {
+      fs.cpSync(source, dir, { recursive: true, filter: (file) => !SKIP_COPY.has(path.basename(file)) });
+    } else if (name === DEFAULT_PROFILE) {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "PROMPT.md"), FALLBACK_PROMPT + "\n");
+    } else {
+      throw new Error(`Profile '${name}' not found. Create it with /profile new ${name}.`);
     }
   }
   return dir;
@@ -258,9 +279,9 @@ export function createProfile(directory: string, name: string, source: string | 
 
 /** Problems the agent should fix in its profile: tools/hooks that fail to load, a broken config.json. */
 async function profileErrors(profile: string): Promise<string[]> {
+  const { config, error: configError } = readConfig(profile);
   const { errors } = await loadTools(profile);
-  const { errors: hookErrors } = await loadHooks(profile);
-  const configError = readConfig(profile).error;
+  const hookErrors = hooksDisabled(config) ? [] : (await loadHooks(profile)).errors;
   return [...errors, ...hookErrors, ...(configError ? [configError] : [])];
 }
 
@@ -269,6 +290,8 @@ export async function loadSystemPrompt(
 ): Promise<string> {
   if (args.system !== null) return args.system;
   const profile = profileDir(args, session);
+  const { config } = readConfig(profile);
+  if (promptsDisabled(config) && !args.promptFile) return "";
   const promptFile = args.promptFile ? expandHome(args.promptFile) : path.join(profile, "PROMPT.md");
   const template = args.promptFile || isFile(promptFile) ? fs.readFileSync(promptFile, "utf8") : "";
   const problems = errors ?? (await profileErrors(profile));
@@ -287,12 +310,12 @@ export function makeRefresh(args: Args, session: Session, cwd?: string, frozenWo
   // Freeze the workspace snapshot for the turn so file edits don't churn the system prompt and break prompt caching.
   const workspace = frozenWorkspace ?? workspaceHint(cwd);
   return async () => {
+    const { config, error: configError } = readConfig(profile);
     const { specs, handlers, errors } = await loadTools(profile);
-    const { hooks, errors: hookErrors } = await loadHooks(profile);
-    errors.push(...hookErrors);
-    const configError = readConfig(profile).error;
+    const loadedHooks = hooksDisabled(config) ? { hooks: [], errors: [] } : await loadHooks(profile);
+    errors.push(...loadedHooks.errors);
     if (configError) errors.push(configError);
-    return { system: await loadSystemPrompt(args, session, errors, { cwd, workspace }), specs, handlers, hooks };
+    return { system: await loadSystemPrompt(args, session, errors, { cwd, workspace }), specs, handlers, hooks: loadedHooks.hooks };
   };
 }
 

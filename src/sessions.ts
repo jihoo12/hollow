@@ -7,7 +7,7 @@ import { agentConfigFrom, listDelegatesFrom, type AgentConfig, type DelegateInfo
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import * as checkpoints from "./checkpoints.ts";
-import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName } from "./profiles.ts";
+import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName, promptsDisabled } from "./profiles.ts";
 import * as ram from "./ram.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
 import * as swarmMod from "./swarm.ts";
@@ -225,6 +225,7 @@ export async function runSessionTurn(
       subagentEffort: subagent.effort,
       refresh,
       prompt: makePrompts(args, session),
+      disablePrompts: promptsDisabled(profileConfig(args, session)),
       delegates: {
         config: (name) => sessionAgentConfig(args, session, name),
       },

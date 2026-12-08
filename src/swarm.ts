@@ -221,6 +221,7 @@ export interface SwarmRuntimeOptions {
   parentSignal?: AbortSignal;
   delegateConfig?: (name: ExternalAgent) => AgentConfig;
   delegatePromptNote?: (name: ExternalAgent, readonly: boolean) => string;
+  disablePrompts?: boolean;
   runHollowWorker: (args: HollowWorkerRunArgs) => Promise<{ report: string; stats: SwarmWorkerStats }>;
   onCanvasApplied?: (event: canvasMod.CanvasAppliedEvent) => void;
   onSwarmChange?: (state: SwarmState) => void;
@@ -484,26 +485,30 @@ export class SwarmRuntime {
 
     const outline = canvasMod.renderOutline(this.opts.canvas, worker.focus ? { focus: worker.focus, depth: 2 } : {});
     const boardSnap = formatBoard(this.state, 10, worker.id);
-    const systemNote = [
-      `You are swarm worker "${worker.id}" (${worker.role}) inside hollow's Research Swarm.`,
-      ROLE_GUIDANCE[worker.role],
-      worker.focus ? `Your assigned focus lane on the Canvas is node ${worker.focus} (new claims auto-link to it).` : "",
-      "Use the `canvas` tool to record sources, claims, verbatim evidence quotes, and evidence-backed verdicts directly on the shared Research Canvas (add evidence before verdict; never guess coordinates).",
-      "Use the `board` tool to read peer updates and post concise handoffs referencing node IDs like [C3].",
-      worker.readonly ? "Read-only mode: do not modify workspace files." : "You may run local scripts/experiments to verify claims.",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const systemNote = this.opts.disablePrompts
+      ? ""
+      : [
+          `You are swarm worker "${worker.id}" (${worker.role}) inside hollow's Research Swarm.`,
+          ROLE_GUIDANCE[worker.role],
+          worker.focus ? `Your assigned focus lane on the Canvas is node ${worker.focus} (new claims auto-link to it).` : "",
+          "Use the `canvas` tool to record sources, claims, verbatim evidence quotes, and evidence-backed verdicts directly on the shared Research Canvas (add evidence before verdict; never guess coordinates).",
+          "Use the `board` tool to read peer updates and post concise handoffs referencing node IDs like [C3].",
+          worker.readonly ? "Read-only mode: do not modify workspace files." : "You may run local scripts/experiments to verify claims.",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
 
-    const prompt = [
-      this.state.goal ? `Swarm Goal: ${this.state.goal}` : "",
-      `Your Assignment (${worker.id} / ${worker.role}):\n${worker.brief}`,
-      `Current Canvas Snapshot:\n${outline}`,
-      `Recent Swarm Board:\n${boardSnap}`,
-      "Work thoroughly, write your structured findings to the Canvas via `canvas(action='apply', ops=[...])`, and conclude with a concise summary referencing the node IDs you created or updated.",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const prompt = this.opts.disablePrompts
+      ? worker.brief
+      : [
+          this.state.goal ? `Swarm Goal: ${this.state.goal}` : "",
+          `Your Assignment (${worker.id} / ${worker.role}):\n${worker.brief}`,
+          `Current Canvas Snapshot:\n${outline}`,
+          `Recent Swarm Board:\n${boardSnap}`,
+          "Work thoroughly, write your structured findings to the Canvas via `canvas(action='apply', ops=[...])`, and conclude with a concise summary referencing the node IDs you created or updated.",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
 
     const outcome = await this.opts.runHollowWorker({
       worker,
@@ -531,7 +536,7 @@ export class SwarmRuntime {
 
     const outline = canvasMod.renderOutline(this.opts.canvas, worker.focus ? { focus: worker.focus, depth: 2 } : {});
     const boardSnap = formatBoard(this.state, 10, worker.id);
-    const delegateNote = this.opts.delegatePromptNote?.(extAgent, worker.readonly) ?? "";
+    const delegateNote = this.opts.disablePrompts ? "" : (this.opts.delegatePromptNote?.(extAgent, worker.readonly) ?? "");
 
     const canvasInstructions = [
       `To write structured findings to hollow's shared Research Canvas, emit a fenced JSON block with EXACTLY this header (including the nonce):`,
@@ -542,18 +547,20 @@ export class SwarmRuntime {
       `Never invent server IDs — use "ref":"name" and reference it as "$name" in later ops of the same block. Verdicts MUST cite evidence IDs already on the claim with matching stance.`,
     ].join("\n");
 
-    const prompt = [
-      this.state.goal ? `Swarm Goal: ${this.state.goal}` : "",
-      `You are swarm worker "${worker.id}" (${worker.role}, external agent ${extAgent}).`,
-      ROLE_GUIDANCE[worker.role],
-      `Assignment:\n${worker.brief}`,
-      worker.focus ? `Focus lane: ${worker.focus}` : "",
-      `Current Canvas Snapshot (rev=${this.opts.canvas.rev}):\n${outline}`,
-      `Recent Swarm Board:\n${boardSnap}`,
-      canvasInstructions,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    const prompt = this.opts.disablePrompts
+      ? worker.brief
+      : [
+          this.state.goal ? `Swarm Goal: ${this.state.goal}` : "",
+          `You are swarm worker "${worker.id}" (${worker.role}, external agent ${extAgent}).`,
+          ROLE_GUIDANCE[worker.role],
+          `Assignment:\n${worker.brief}`,
+          worker.focus ? `Focus lane: ${worker.focus}` : "",
+          `Current Canvas Snapshot (rev=${this.opts.canvas.rev}):\n${outline}`,
+          `Recent Swarm Board:\n${boardSnap}`,
+          canvasInstructions,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
 
     worker.last_activity = `running ${extAgent}…`;
     this.notify();
