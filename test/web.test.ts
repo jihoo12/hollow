@@ -262,7 +262,8 @@ test("the profile's ui/custom.css and ui/custom.js layer onto the built-in page 
   const cssOnly = await request("GET", "/");
   assert.equal(cssOnly.status, 200);
   assert.match(cssOnly.body, /<title>hollow<\/title>/);
-  assert.match(cssOnly.body, /<link rel="stylesheet" href="\/_custom\/custom\.css"><\/head>/i);
+  const head = cssOnly.body.slice(0, cssOnly.body.toLowerCase().indexOf("</head>"));
+  assert.match(head, /<link rel="stylesheet" href="\/_custom\/custom\.css">/i);
   assert.doesNotMatch(cssOnly.body, /\/_custom\/custom\.js/);
   assert.equal((await request("GET", "/api/state")).body.ui, "layered");
 

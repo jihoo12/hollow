@@ -336,7 +336,8 @@ export function injectUiLayer(html: string, layer: ProfileUiLayer): string {
   let result = html;
   if (layer.css) {
     const link = '<link rel="stylesheet" href="/_custom/custom.css">';
-    const headEnd = result.toLowerCase().lastIndexOf("</head>");
+    // The built-in page also contains </head> in widget document templates in its body script.
+    const headEnd = result.toLowerCase().indexOf("</head>");
     result = headEnd >= 0 ? result.slice(0, headEnd) + link + result.slice(headEnd) : link + result;
   }
   if (layer.js) {
