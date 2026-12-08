@@ -69,7 +69,7 @@ function stopBackend() {
 
 function showError(message) {
   if (!win) return;
-  const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:32px;background:#0e0f14;color:#e6e6ea;
+  const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:32px;background:#161618;color:#ececef;
     font:14px/1.5 system-ui,sans-serif"><h2 style="margin-top:0">hollow could not start</h2>
     <pre style="white-space:pre-wrap;color:#ff9a9a">${message.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</pre>
     <p style="opacity:.7">Fix the problem, then use View → Restart hollow (Ctrl+Shift+R).</p></body>`;
@@ -147,7 +147,9 @@ app.whenReady().then(async () => {
     height: 860,
     minWidth: 720,
     minHeight: 480,
-    backgroundColor: "#0e0f14",
+    backgroundColor: "#161618",
+    // The page has its own header; the File/View menu stays one Alt press away.
+    autoHideMenuBar: true,
     title: "hollow",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });

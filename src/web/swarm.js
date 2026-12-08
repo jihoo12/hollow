@@ -3,38 +3,9 @@
 
   const STYLE = `
 /* ---- Hollow Research Swarm Control Deck ---- */
-#swarm-toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 32px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid var(--border); background: var(--raised);
-  font: 550 12px/1 var(--mono); color: var(--text);
-  transition: border-color .15s, background .15s, color .15s;
-}
-#swarm-toggle:hover { border-color: var(--accent); color: var(--accent-text); }
-#swarm-toggle.open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-#swarm-toggle .sw-dot {
-  width: 7px; height: 7px; border-radius: 50%; background: var(--faint);
-}
-#swarm-toggle.running .sw-dot {
-  background: var(--ok);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 28%, transparent);
-}
-#swarm-toggle .sw-count {
-  padding: 1px 6px; border-radius: 99px; font-size: 10.5px;
-  background: var(--panel); color: var(--muted);
-}
-#swarm-toggle.running .sw-count {
-  background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok);
-}
-
 #swarm-deck {
-  display: none; flex-direction: column; gap: 10px;
-  border-bottom: 1px solid var(--border-strong);
-  background: color-mix(in srgb, var(--panel) 84%, var(--bg));
-  padding: 10px 14px 12px; max-height: 44vh; overflow-y: auto; flex: none;
+  display: flex; flex-direction: column; gap: 16px; padding: 18px 16px 24px; overflow-y: auto; min-height: 0;
 }
-#swarm-deck.open { display: flex; }
-
 .sw-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sw-goal { font: 600 13px/1.3 var(--sans); color: var(--text); flex: 1; min-width: 180px; }
 .sw-pill {
@@ -49,14 +20,14 @@
 .sw-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
 .sw-btn.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
 
-.sw-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 8px;
-}
+.sw-grid { display: flex; flex-direction: column; gap: 8px; }
 .sw-worker {
   background: var(--raised); border: 1px solid var(--border); border-radius: 10px;
   padding: 9px 10px; display: flex; flex-direction: column; gap: 6px;
-  border-left: 3.5px solid var(--w-color, var(--accent));
+  animation: swIn .35s cubic-bezier(.3, 1.4, .5, 1) both;
 }
+@keyframes swIn { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+@media (prefers-reduced-motion: reduce) { .sw-worker { animation: none; } }
 .sw-w-top { display: flex; align-items: center; gap: 6px; font: 600 11.5px/1.2 var(--mono); }
 .sw-w-id { color: var(--text); }
 .sw-w-role {
@@ -124,49 +95,42 @@
   styleEl.textContent = STYLE;
   document.head.appendChild(styleEl);
 
-  const header = $("header");
   const main = $("main");
-  const canvasToggle = $("#canvas-toggle");
-  const ramToggle = $("#ram-toggle");
   const stage = $("#ram-stage");
-  if (!header || !main) return;
-
-  const toggleBtn = el("button");
-  toggleBtn.id = "swarm-toggle";
-  toggleBtn.type = "button";
-  toggleBtn.title = "Toggle Research Swarm Deck";
-  toggleBtn.innerHTML = `<span class="sw-dot"></span><span>Swarm</span><span class="sw-count">0</span>`;
-  if (canvasToggle) canvasToggle.before(toggleBtn);
-  else if (ramToggle) ramToggle.before(toggleBtn);
-  else header.appendChild(toggleBtn);
+  if (!main) return;
 
   const deck = el("section");
   deck.id = "swarm-deck";
-  deck.setAttribute("aria-label", "Research Swarm Control Deck");
-  if (stage) stage.before(deck);
+  deck.setAttribute("aria-label", "Research Swarm");
+  const panel = window.hollowPanel;
+  if (panel) {
+    panel.register("swarm", {
+      label: "Swarm",
+      title: "Research Swarm: parallel agents",
+      order: 3,
+      el: deck,
+      onShow: () => renderDeck(),
+    });
+  } else if (stage) stage.before(deck);
   else main.appendChild(deck);
 
   let currentState = null;
   let autoOpenedForRun = false;
 
   function isOpen() {
-    return deck.classList.contains("open");
+    return window.hollowPanel ? window.hollowPanel.isOpen("swarm") : true;
   }
 
   function setOpen(open) {
-    deck.classList.toggle("open", open);
-    toggleBtn.classList.toggle("open", open);
-    if (open) renderDeck();
+    if (!window.hollowPanel) return;
+    if (open) window.hollowPanel.show("swarm");
+    else if (isOpen()) window.hollowPanel.hide();
   }
-
-  toggleBtn.onclick = () => setOpen(!isOpen());
 
   function renderHeader(swarm) {
     const workers = swarm?.workers || [];
     const running = workers.filter((w) => w.status === "running" || w.status === "queued").length;
-    toggleBtn.classList.toggle("running", running > 0);
-    const count = $(".sw-count", toggleBtn);
-    if (count) count.textContent = running > 0 ? `${running}/${workers.length}` : String(workers.length);
+    window.hollowPanel?.setBadge("swarm", running > 0 ? `${running}/${workers.length}` : workers.length || "", running > 0 ? "live" : "");
   }
 
   function renderDeck() {
@@ -206,10 +170,6 @@
       };
       head.append(clearBtn);
     }
-    const closeBtn = el("button", "sw-btn", "×");
-    closeBtn.type = "button";
-    closeBtn.onclick = () => setOpen(false);
-    head.append(closeBtn);
     deck.append(head);
 
     if (!workers.length && !board.length) {
@@ -349,7 +309,7 @@
       currentState = state;
       const swarm = state?.swarm;
       const running = (swarm?.workers || []).some((w) => w.status === "running" || w.status === "queued");
-      if (running && !autoOpenedForRun && !isOpen()) {
+      if (running && !autoOpenedForRun && !window.hollowPanel?.isOpen()) {
         autoOpenedForRun = true;
         setOpen(true);
       } else if (!running) {

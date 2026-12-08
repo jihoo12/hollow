@@ -4,89 +4,50 @@
   const STYLE = `
 /* ---- Hollow Research Canvas Workbench ---- */
 :root {
-  --cv-w: 520px;
-  --cv-q: #6366f1;
-  --cv-open: #64748b;
-  --cv-sup: #1d9052;
-  --cv-ref: #d1432b;
-  --cv-con: #d97706;
-  --cv-src: #0284c7;
-  --cv-note: #8b5cf6;
+  --cv-q: #71717a;
+  --cv-open: #3b6fd8;
+  --cv-sup: #15803d;
+  --cv-ref: #dc2626;
+  --cv-con: #c2410c;
+  --cv-src: #b7791f;
+  --cv-note: #7c5cd6;
 }
 :root[data-theme=dark], :root:not([data-theme=light]) {
-  --cv-q: #818cf8;
-  --cv-sup: #4ccb82;
-  --cv-ref: #f2775f;
-  --cv-con: #f59e0b;
-  --cv-src: #38bdf8;
-  --cv-note: #c084fc;
+  --cv-q: #a1a1aa;
+  --cv-open: #5b8def;
+  --cv-sup: #4ade80;
+  --cv-ref: #f87171;
+  --cv-con: #fb923c;
+  --cv-src: #e0a85b;
+  --cv-note: #b49cf5;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme=dark]) {
-    --cv-q: #5b5bd6;
-    --cv-sup: #1d9052;
-    --cv-ref: #d1432b;
-    --cv-con: #d97706;
-    --cv-src: #0284c7;
-    --cv-note: #7c3aed;
+    --cv-q: #71717a; --cv-open: #3b6fd8; --cv-sup: #15803d; --cv-ref: #dc2626;
+    --cv-con: #c2410c; --cv-src: #b7791f; --cv-note: #7c5cd6;
   }
 }
 
-#canvas-toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 32px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid var(--border); background: var(--raised);
-  font: 550 12px/1 var(--mono); color: var(--text);
-  transition: border-color .15s, background .15s, color .15s;
-}
-#canvas-toggle:hover { border-color: var(--accent); color: var(--accent-text); }
-#canvas-toggle.open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-#canvas-toggle .cv-badge {
-  padding: 1px 6px; border-radius: 99px; font-size: 10.5px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text);
-}
-#canvas-toggle .cv-warn {
-  padding: 1px 5px; border-radius: 99px; font-size: 10.5px;
-  background: color-mix(in srgb, var(--cv-con) 18%, transparent); color: var(--cv-con);
-}
-
-#canvas-splitter {
-  width: 5px; flex: none; cursor: col-resize; position: relative;
-  background: transparent; display: none; z-index: 6;
-}
-#canvas-splitter.open { display: block; }
-#canvas-splitter::after {
-  content: ""; position: absolute; inset: 0 2px; background: var(--border); transition: background .15s;
-}
-#canvas-splitter:hover::after, #canvas-splitter.dragging::after { background: var(--accent); }
-
-#canvas-pane {
-  width: var(--cv-w); min-width: 320px; max-width: 72vw; flex: none;
-  display: none; flex-direction: column; min-height: 0;
-  background: var(--bg); border-left: 1px solid var(--border);
-  position: relative; overflow: hidden;
-}
-#canvas-pane.open { display: flex; }
+#canvas-pane { display: flex; flex-direction: column; min-height: 0; position: relative; overflow: hidden; }
 
 .cv-head {
-  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
-  border-bottom: 1px solid var(--border); background: var(--panel); flex: none;
+  display: flex; align-items: center; gap: 4px; padding: 8px 12px; flex: none;
 }
-.cv-tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+.cv-tabs { display: inline-flex; gap: 2px; }
 .cv-tab {
-  border: 0; background: none; padding: 4px 10px; border-radius: 6px;
-  font: 550 12px/1 var(--sans); color: var(--muted); transition: background .12s, color .12s;
+  border: 0; background: none; height: 28px; padding: 0 10px; border-radius: 7px; cursor: pointer;
+  font: 500 13px/1 var(--sans); color: var(--muted); transition: background .12s, color .12s;
 }
-.cv-tab.active { background: var(--raised); color: var(--text); box-shadow: var(--shadow-sm); }
+.cv-tab.active { background: var(--hover); color: var(--text); }
 .cv-tab:hover:not(.active) { color: var(--text); }
 .cv-head-grow { flex: 1; }
-.cv-rev { font: 500 11px/1 var(--mono); color: var(--faint); padding: 0 4px; }
+.cv-rev { font: 500 12px/1 var(--sans); color: var(--faint); padding: 0 6px; }
 .cv-btn {
-  border: 1px solid var(--border); background: var(--raised); border-radius: 7px;
-  padding: 4px 8px; font: 550 11.5px/1.2 var(--sans); color: var(--muted);
+  border: 1px solid var(--border); background: transparent; border-radius: 7px; cursor: pointer;
+  height: 28px; padding: 0 10px; font: 500 12.5px/1 var(--sans); color: var(--muted);
   display: inline-flex; align-items: center; gap: 4px; transition: border-color .12s, color .12s, background .12s;
 }
-.cv-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+.cv-btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--hover); color: var(--text); }
 .cv-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 .cv-btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
 .cv-btn.primary:hover { background: var(--accent-hover); }
@@ -110,14 +71,14 @@
 /* ---- Board View ---- */
 .cv-board {
   flex: 1; position: relative; overflow: hidden; cursor: grab; user-select: none;
-  background-color: var(--bg);
-  background-image: radial-gradient(color-mix(in srgb, var(--border-strong) 55%, transparent) 1px, transparent 1px);
+  background-color: var(--bg); border-top: 1px solid var(--border);
+  background-image: radial-gradient(color-mix(in srgb, var(--border-strong) 70%, transparent) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 .cv-board.panning { cursor: grabbing; }
 .cv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .cv-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.cv-edge { fill: none; stroke-width: 1.7; opacity: .72; }
+.cv-edge { fill: none; stroke-width: 1.6; opacity: .6; }
 .cv-edge[data-rel=answers] { stroke: var(--cv-q); }
 .cv-edge[data-rel=supports] { stroke: var(--cv-sup); }
 .cv-edge[data-rel=refutes] { stroke: var(--cv-ref); stroke-dasharray: 5 4; }
@@ -126,51 +87,126 @@
 .cv-edge[data-rel=relates] { stroke: var(--border-strong); }
 
 .cv-card {
-  position: absolute; width: 248px; border-radius: 11px;
-  background: var(--raised); border: 1.5px solid var(--border);
-  box-shadow: var(--shadow-sm); padding: 9px 11px; cursor: pointer;
-  transition: border-color .15s, box-shadow .15s;
+  --k: var(--cv-q);
+  position: absolute; width: 248px; border-radius: 12px; padding: 11px 13px 10px;
+  background: var(--raised); border: 1px solid var(--border); cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+  transition: transform .25s cubic-bezier(.3, 1.5, .5, 1), box-shadow .2s, border-color .2s;
 }
-.cv-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow); z-index: 4; }
-.cv-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), var(--shadow); z-index: 6; }
-.cv-card[data-kind=question] { border-top: 3px solid var(--cv-q); }
-.cv-card[data-kind=source] { border-top: 3px solid var(--cv-src); }
-.cv-card[data-kind=note] { border-top: 3px solid var(--cv-note); }
-.cv-card[data-kind=claim][data-status=open] { border-top: 3px solid var(--cv-open); }
-.cv-card[data-kind=claim][data-status=supported] { border-top: 3px solid var(--cv-sup); }
-.cv-card[data-kind=claim][data-status=refuted] { border-top: 3px solid var(--cv-ref); }
-.cv-card[data-kind=claim][data-status=contested] { border-top: 3px solid var(--cv-con); }
+.cv-card[data-kind=source] { --k: var(--cv-src); }
+.cv-card[data-kind=note] { --k: var(--cv-note); }
+.cv-card[data-kind=claim] { --k: var(--cv-open); }
+.cv-card[data-kind=claim][data-status=supported] { --k: var(--cv-sup); }
+.cv-card[data-kind=claim][data-status=refuted] { --k: var(--cv-ref); }
+.cv-card[data-kind=claim][data-status=contested] { --k: var(--cv-con); }
+.cv-card:hover { transform: translateY(-3px); border-color: var(--border-strong); box-shadow: 0 10px 28px -12px rgba(0, 0, 0, .45); z-index: 4; }
+.cv-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 10px 28px -12px rgba(0, 0, 0, .45); z-index: 6; }
+.cv-card.dragging { transform: rotate(1.6deg) scale(1.04); box-shadow: 0 22px 44px -16px rgba(0, 0, 0, .55); z-index: 9; transition: none; cursor: grabbing; }
 
+.cv-card-top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font: 500 11.5px/1 var(--sans); color: var(--muted); }
+.cv-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--k); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--k) 18%, transparent); }
+.cv-id { color: var(--muted); }
+.cv-st { margin-left: auto; font: 600 11px/1 var(--sans); color: var(--k); text-transform: capitalize; }
+.cv-st.question, .cv-st.source, .cv-st.note { color: var(--faint); font-weight: 500; }
+.cv-ev-pill { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cv-card-title { font: 500 13.5px/1.4 var(--sans); color: var(--text); word-break: break-word; }
+.cv-card-sub { margin-top: 5px; font: 400 12px/1.45 var(--sans); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cv-card-foot { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 500 11px/1 var(--sans); color: var(--faint); }
+.cv-chip-mini { color: var(--faint); }
+.cv-chip-mini.comment { color: var(--cv-con); }
+.cv-chip-mini.widget { color: var(--accent-text); }
+.cv-author-tag {
+  position: absolute; top: -11px; right: 10px; padding: 3px 8px; border-radius: 99px;
+  font: 600 10.5px/1 var(--sans); color: #fff; background: var(--pulse-color, var(--accent));
+  box-shadow: 0 4px 12px -4px var(--pulse-color, var(--accent));
+  animation: cvTagIn .45s cubic-bezier(.3, 1.7, .5, 1) both; white-space: nowrap;
+}
+@keyframes cvTagIn { from { opacity: 0; transform: translateY(6px) scale(.6); } }
+
+/* a live agent is touching this card */
 @keyframes cvPulse {
-  0% { box-shadow: 0 0 0 0 var(--pulse-color, var(--accent)); }
-  55% { box-shadow: 0 0 0 9px transparent; }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--accent)) 70%, transparent); }
+  70% { box-shadow: 0 0 0 14px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
-.cv-card.pulsing { animation: cvPulse 1.1s ease-out 2; border-color: var(--pulse-color, var(--accent)); z-index: 7; }
+.cv-card.pulsing { animation: cvPulse 1.2s ease-out infinite; border-color: var(--pulse-color, var(--accent)); z-index: 7; }
+
+/* new card: springs in */
+@keyframes cvPop {
+  0% { opacity: 0; transform: scale(.3) rotate(-8deg); }
+  55% { opacity: 1; transform: scale(1.12) rotate(2deg); }
+  75% { transform: scale(.96) rotate(-1deg); }
+  100% { transform: none; }
+}
+.cv-card.fx-pop { animation: cvPop .7s cubic-bezier(.3, 1.2, .5, 1) backwards; }
+/* first open: cards cascade in */
+@keyframes cvIntro { from { opacity: 0; transform: translateY(14px) scale(.9); } }
+.cv-card.fx-intro { animation: cvIntro .5s cubic-bezier(.3, 1.4, .5, 1) backwards; }
+/* verdicts */
+@keyframes cvWin {
+  0% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--cv-sup) 70%, transparent); }
+  30% { transform: scale(1.14); }
+  100% { transform: none; box-shadow: 0 0 0 26px transparent; }
+}
+.cv-card.fx-supported { animation: cvWin .9s cubic-bezier(.3, 1.4, .5, 1) backwards; border-color: var(--cv-sup); }
+@keyframes cvShake {
+  0%, 100% { transform: none; }
+  15% { transform: translateX(-7px) rotate(-2deg); } 30% { transform: translateX(6px) rotate(1.5deg); }
+  45% { transform: translateX(-5px); } 60% { transform: translateX(4px); } 75% { transform: translateX(-2px); }
+}
+.cv-card.fx-refuted { animation: cvShake .65s ease-in-out backwards; border-color: var(--cv-ref); }
+@keyframes cvWobble { 0%, 100% { transform: none; } 25% { transform: rotate(-3deg) scale(1.05); } 50% { transform: rotate(3deg) scale(1.05); } 75% { transform: rotate(-1.5deg); } }
+.cv-card.fx-contested { animation: cvWobble .7s ease-in-out backwards; border-color: var(--cv-con); }
+
+/* edges */
+.cv-edge.fx-draw { stroke-dasharray: 1; animation: cvDraw .7s cubic-bezier(.4, 0, .2, 1) both; opacity: 1; stroke-width: 2.4; }
+@keyframes cvDraw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.cv-edge.hot { stroke-dasharray: 6 6; animation: cvFlow .8s linear infinite; opacity: 1; stroke-width: 2; }
+@keyframes cvFlow { to { stroke-dashoffset: -12; } }
+.cv-spark {
+  position: absolute; left: 0; top: 0; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%;
+  background: var(--spark, var(--accent)); box-shadow: 0 0 12px 3px var(--spark, var(--accent));
+  offset-rotate: 0deg; animation: cvSpark .8s cubic-bezier(.5, 0, .3, 1) both; pointer-events: none;
+}
+@keyframes cvSpark { from { offset-distance: 0%; opacity: 1; } 85% { opacity: 1; } to { offset-distance: 100%; opacity: 0; } }
+
+/* particles live in a fixed layer above everything, so re-renders never cut them off */
+#cv-fx { position: fixed; inset: 0; pointer-events: none; z-index: 60; overflow: hidden; }
+.cv-p {
+  position: absolute; width: var(--s, 7px); height: var(--s, 7px); margin: calc(var(--s, 7px) / -2) 0 0 calc(var(--s, 7px) / -2);
+  border-radius: var(--r, 50%); background: var(--c);
+  animation: cvBurst var(--d, .75s) cubic-bezier(.15, .8, .3, 1) forwards;
+}
+@keyframes cvBurst {
+  0% { transform: translate(0, 0) scale(1) rotate(0); opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) scale(.2) rotate(var(--rot, 0deg)); opacity: 0; }
+}
+.cv-ring {
+  position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%;
+  border: 2px solid var(--c); animation: cvRing .6s cubic-bezier(.2, .7, .3, 1) forwards;
+}
+@keyframes cvRing { from { transform: scale(.4); opacity: .9; } to { transform: scale(var(--rs, 7)); opacity: 0; } }
+.cv-float {
+  position: absolute; transform: translate(-50%, -50%); padding: 4px 10px; border-radius: 99px;
+  font: 700 12px/1 var(--sans); color: #111; background: var(--c); white-space: nowrap;
+  box-shadow: 0 6px 18px -6px var(--c);
+  animation: cvFloat 1.3s cubic-bezier(.3, 1.4, .5, 1) forwards;
+}
+@keyframes cvFloat {
+  0% { opacity: 0; transform: translate(-50%, -20%) scale(.5); }
+  20% { opacity: 1; transform: translate(-50%, -90%) scale(1.08); }
+  70% { opacity: 1; transform: translate(-50%, -130%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -170%) scale(.95); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .cv-card.pulsing { animation: none; }
+  .cv-card, .cv-card.pulsing, .cv-card.fx-pop, .cv-card.fx-intro, .cv-card.fx-supported, .cv-card.fx-refuted,
+  .cv-card.fx-contested, .cv-edge.fx-draw, .cv-edge.hot, .cv-author-tag { animation: none !important; transition: none; }
+  #cv-fx, .cv-spark { display: none; }
 }
 
-.cv-card-top { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; font: 600 10.5px/1 var(--mono); }
-.cv-id { padding: 2px 6px; border-radius: 5px; background: var(--panel); color: var(--text); }
-.cv-st { padding: 2px 6px; border-radius: 99px; font-size: 10px; text-transform: uppercase; letter-spacing: .03em; }
-.cv-st.open { background: color-mix(in srgb, var(--cv-open) 16%, transparent); color: var(--cv-open); }
-.cv-st.supported { background: color-mix(in srgb, var(--cv-sup) 16%, transparent); color: var(--cv-sup); }
-.cv-st.refuted { background: color-mix(in srgb, var(--cv-ref) 16%, transparent); color: var(--cv-ref); }
-.cv-st.contested { background: color-mix(in srgb, var(--cv-con) 18%, transparent); color: var(--cv-con); }
-.cv-st.question { background: color-mix(in srgb, var(--cv-q) 15%, transparent); color: var(--cv-q); }
-.cv-st.source { background: color-mix(in srgb, var(--cv-src) 15%, transparent); color: var(--cv-src); }
-.cv-st.note { background: color-mix(in srgb, var(--cv-note) 15%, transparent); color: var(--cv-note); }
-.cv-ev-pill { margin-left: auto; color: var(--muted); font-size: 10.5px; }
-.cv-card-title { font: 600 13px/1.35 var(--sans); color: var(--text); word-break: break-word; }
-.cv-card-sub { margin-top: 5px; font: 450 11.5px/1.4 var(--sans); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.cv-card-foot { margin-top: 6px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font: 500 10px/1 var(--mono); color: var(--faint); }
-.cv-chip-mini { padding: 2px 5px; border-radius: 4px; background: var(--panel); color: var(--muted); }
-.cv-chip-mini.comment { background: color-mix(in srgb, var(--cv-con) 16%, transparent); color: var(--cv-con); }
-.cv-chip-mini.widget { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
-
 /* Semantic Zoom LOD */
-.cv-board.lod-pill .cv-card { width: 176px; padding: 6px 9px; border-radius: 99px; }
+.cv-board.lod-pill .cv-card { width: 176px; padding: 7px 11px; border-radius: 99px; }
+.cv-board.lod-pill .cv-card-top { display: none; }
 .cv-board.lod-pill .cv-card-sub, .cv-board.lod-pill .cv-card-foot, .cv-board.lod-pill .cv-ev-pill { display: none; }
 .cv-board.lod-pill .cv-card-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .cv-board.lod-mid .cv-card-sub { display: none; }
@@ -188,7 +224,7 @@
   border: 1px solid var(--border); color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none;
 }
-.cv-ticker.show { display: block; }
+.cv-ticker.show { display: block; animation: cvTagIn .4s cubic-bezier(.3, 1.6, .5, 1) both; }
 .cv-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; text-align: center;
@@ -292,30 +328,34 @@
   document.head.appendChild(styleEl);
 
   const stage = $("#ram-stage") || $("main");
-  const ramDock = $("#ram-dock");
-  const header = $("header");
-  const ramToggle = $("#ram-toggle");
-  if (!stage || !header) return;
+  if (!stage) return;
 
-  // Header Canvas toggle button
-  const toggleBtn = el("button", "");
-  toggleBtn.id = "canvas-toggle";
-  toggleBtn.type = "button";
-  toggleBtn.title = "Toggle Research Canvas (Ctrl/⌘\\)";
-  toggleBtn.innerHTML = `<span>Canvas</span><span class="cv-badge" id="cv-count">0</span>`;
-  if (ramToggle) ramToggle.before(toggleBtn);
-  else header.appendChild(toggleBtn);
-
-  // Splitter + Pane
-  const splitter = el("div");
-  splitter.id = "canvas-splitter";
   const pane = el("section");
   pane.id = "canvas-pane";
   pane.setAttribute("aria-label", "Research Canvas");
-  if (ramDock) {
-    ramDock.before(splitter, pane);
+  const fxLayer = el("div");
+  fxLayer.id = "cv-fx";
+  fxLayer.setAttribute("aria-hidden", "true");
+  document.body.append(fxLayer);
+  let shownOnce = false;
+  if (window.hollowPanel) {
+    window.hollowPanel.register("canvas", {
+      label: "Canvas",
+      title: "Research Canvas (Ctrl/⌘\\)",
+      order: 1,
+      el: pane,
+      onShow: () => {
+        if (!shownOnce) {
+          shownOnce = true;
+          introStart = Date.now();
+          requestAnimationFrame(() => { fitBoard(); renderAll(); });
+        }
+        renderAll();
+      },
+      onResize: () => renderAll(),
+    });
   } else {
-    stage.append(splitter, pane);
+    stage.append(pane);
   }
 
   // Persistent state
@@ -328,69 +368,27 @@
   let pulsing = new Map(); // id -> { color, until }
   let tickerText = "";
   let addBarOpen = false;
-  let savedW = Number(localStorage.getItem("hollow-canvas-w")) || 520;
-  document.documentElement.style.setProperty("--cv-w", `${Math.max(320, Math.min(900, savedW))}px`);
+  // Effects bookkeeping: what the board looked like last time, and which animations are running.
+  const known = new Map(); // id -> status|kind
+  const knownEdges = new Set();
+  const effects = new Map(); // id -> { type, start }
+  const edgeFx = new Map(); // edge key -> start
+  let pendingBursts = []; // [{ id, type }]
+  let seeded = false;
+  let introStart = 0;
+  const FX_MS = { pop: 700, supported: 900, refuted: 650, contested: 700 };
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 
   function isOpen() {
-    return pane.classList.contains("open");
+    return window.hollowPanel ? window.hollowPanel.isOpen("canvas") : true;
   }
 
-  function setOpen(open, userAction = false) {
-    pane.classList.toggle("open", open);
-    splitter.classList.toggle("open", open);
-    toggleBtn.classList.toggle("open", open);
+  function setOpen(open) {
+    if (!window.hollowPanel) return;
+    if (open) window.hollowPanel.show("canvas");
+    else if (isOpen()) window.hollowPanel.hide();
     try { localStorage.setItem("hollow-canvas-open", open ? "1" : "0"); } catch {}
-    if (open && userAction) enforceResponsiveLayout();
-    if (open) renderAll();
   }
-
-  function enforceResponsiveLayout() {
-    if (!isOpen()) return;
-    const mainW = $("main")?.clientWidth || window.innerWidth;
-    if (window.innerWidth < 1360) {
-      bridge()?.setSidebarOpen?.(false);
-    }
-    if (mainW < 1080 && window.hollowRam?.isOpen?.()) {
-      window.hollowRam.setOpen(false);
-    }
-  }
-
-  const ro = new ResizeObserver(() => {
-    if (!isOpen()) return;
-    const mainW = $("main")?.clientWidth || window.innerWidth;
-    const maxW = Math.max(320, mainW - 400);
-    if (savedW > maxW) {
-      document.documentElement.style.setProperty("--cv-w", `${maxW}px`);
-    }
-  });
-  if ($("main")) ro.observe($("main"));
-
-  toggleBtn.onclick = () => setOpen(!isOpen(), true);
-
-  // Draggable splitter
-  splitter.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    splitter.classList.add("dragging");
-    splitter.setPointerCapture(e.pointerId);
-    const startX = e.clientX;
-    const startW = pane.getBoundingClientRect().width;
-    const onMove = (ev) => {
-      const mainW = $("main")?.clientWidth || window.innerWidth;
-      const ramW = window.hollowRam?.isOpen?.() ? 344 : 0;
-      const maxW = Math.max(320, mainW - ramW - 380);
-      const next = Math.max(320, Math.min(maxW, Math.round(startW + (startX - ev.clientX))));
-      savedW = next;
-      document.documentElement.style.setProperty("--cv-w", `${next}px`);
-    };
-    const onUp = () => {
-      splitter.classList.remove("dragging");
-      try { localStorage.setItem("hollow-canvas-w", String(savedW)); } catch {}
-      splitter.removeEventListener("pointermove", onMove);
-      splitter.removeEventListener("pointerup", onUp);
-    };
-    splitter.addEventListener("pointermove", onMove);
-    splitter.addEventListener("pointerup", onUp);
-  });
 
   // ---- helpers -----------------------------------------------------------------------------------
   function activeNodes(canvas) {
@@ -554,15 +552,114 @@
     const canvas = currentState?.canvas;
     const nodes = activeNodes(canvas);
     const contested = nodes.filter((n) => n.kind === "claim" && n.status === "contested").length;
-    toggleBtn.innerHTML =
-      `<span>Canvas</span><span class="cv-badge">${nodes.length}</span>` +
-      (contested ? `<span class="cv-warn" title="${contested} contested claim(s)">⚡${contested}</span>` : "");
+    window.hollowPanel?.setBadge("canvas", nodes.length || "", contested ? "warn" : "");
+  }
+
+  const edgeKey = (e) => `${e.from}>${e.rel}>${e.to}`;
+
+  /** Compare the canvas with what was on screen last time and queue the matching effects. */
+  function diffCanvas(canvas) {
+    const nodes = activeNodes(canvas);
+    const now = Date.now();
+    const fresh = nodes.filter((n) => !known.has(n.id));
+    // First load, or a different session's canvas: no fireworks for everything at once.
+    const quiet = !seeded || (fresh.length > 8 && fresh.length >= nodes.length - 1);
+    if (quiet && seeded && nodes.length) introStart = now;
+    for (const n of nodes) {
+      const sig = n.kind === "claim" ? n.status || "open" : n.kind;
+      const prev = known.get(n.id);
+      if (!quiet) {
+        if (prev === undefined) {
+          effects.set(n.id, { type: "pop", start: now });
+          pendingBursts.push({ id: n.id, type: "pop" });
+        } else if (prev !== sig && FX_MS[sig]) {
+          effects.set(n.id, { type: sig, start: now });
+          pendingBursts.push({ id: n.id, type: sig });
+        }
+      }
+      known.set(n.id, sig);
+    }
+    const ids = new Set(nodes.map((n) => n.id));
+    for (const id of [...known.keys()]) if (!ids.has(id)) known.delete(id);
+    for (const e of canvas.edges || []) {
+      const key = edgeKey(e);
+      if (!knownEdges.has(key)) {
+        knownEdges.add(key);
+        if (!quiet) edgeFx.set(key, now);
+      }
+    }
+    if (nodes.length || (canvas.edges || []).length) seeded = true;
+    for (const [id, fx] of effects) if (now - fx.start > (FX_MS[fx.type] || 900)) effects.delete(id);
+    for (const [key, start] of edgeFx) if (now - start > 900) edgeFx.delete(key);
+  }
+
+  const kindColor = (sig) =>
+    ({ question: "--cv-q", source: "--cv-src", note: "--cv-note", open: "--cv-open", supported: "--cv-sup", refuted: "--cv-ref", contested: "--cv-con" })[sig] || "--accent";
+  const cssColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#5b8def";
+
+  /** Particles, a shock ring and (for verdicts) a floating label, in the fixed FX layer. */
+  function burst(x, y, color, { count = 14, spread = 70, size = 7, confetti = false, ring = 6, label = "" } = {}) {
+    if (reducedMotion?.matches) return;
+    const frag = document.createDocumentFragment();
+    const ringEl = el("span", "cv-ring");
+    ringEl.style.cssText = `left:${x}px;top:${y}px;--c:${color};--rs:${ring}`;
+    frag.append(ringEl);
+    const palette = confetti ? [color, color, "#ffffff", cssColor("--accent"), cssColor("--cv-src")] : [color];
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+      const dist = spread * (0.55 + Math.random() * 0.6);
+      const part = el("span", "cv-p");
+      const sz = size * (0.6 + Math.random() * 0.8);
+      part.style.cssText =
+        `left:${x}px;top:${y}px;--c:${palette[i % palette.length]};--s:${sz.toFixed(1)}px;` +
+        `--dx:${(Math.cos(angle) * dist).toFixed(1)}px;--dy:${(Math.sin(angle) * dist + (confetti ? 24 : 0)).toFixed(1)}px;` +
+        `--d:${(0.6 + Math.random() * 0.45).toFixed(2)}s;--rot:${Math.round(Math.random() * 540 - 270)}deg;` +
+        (confetti && i % 2 ? "--r:2px;" : "");
+      frag.append(part);
+    }
+    if (label) {
+      const tag = el("span", "cv-float", label);
+      tag.style.cssText = `left:${x}px;top:${y - 18}px;--c:${color}`;
+      frag.append(tag);
+    }
+    const nodesAdded = [...frag.childNodes];
+    fxLayer.append(frag);
+    setTimeout(() => nodesAdded.forEach((n) => n.remove()), 1400);
+  }
+
+  function flushBursts() {
+    if (!pendingBursts.length) return;
+    const queue = pendingBursts;
+    pendingBursts = [];
+    if (!isOpen() || tab !== "board") return;
+    const boardBox = $(".cv-board", pane)?.getBoundingClientRect();
+    queue.forEach(({ id, type }, i) => {
+      const card = pane.querySelector(`.cv-card[data-id="${CSS.escape(id)}"]`);
+      if (!card || !boardBox) return;
+      const r = card.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      if (x < boardBox.left || x > boardBox.right || y < boardBox.top || y > boardBox.bottom) return;
+      const sig = type === "pop" ? known.get(id) : type;
+      const color = cssColor(kindColor(sig));
+      const delay = Math.min(i, 6) * 90;
+      setTimeout(() => {
+        if (type === "pop") burst(x, y, color, { count: 14, spread: 90, size: 7, ring: 9 });
+        else if (type === "supported") burst(x, y, color, { count: 26, spread: 150, size: 8, confetti: true, ring: 12, label: "✓ Supported" });
+        else if (type === "refuted") burst(x, y, color, { count: 16, spread: 100, size: 6, ring: 8, label: "✗ Refuted" });
+        else if (type === "contested") burst(x, y, color, { count: 16, spread: 110, size: 6, ring: 9, label: "⚡ Contested" });
+      }, delay + (type === "pop" ? 120 : 160));
+    });
   }
 
   function renderAll() {
-    renderHeaderBadge();
-    if (!isOpen()) return;
     const canvas = currentState?.canvas || { version: 1, rev: 0, nodes: {}, edges: [], report: [] };
+    diffCanvas(canvas);
+    renderHeaderBadge();
+    if (!isOpen()) {
+      pendingBursts = [];
+      return;
+    }
     const lint = currentState?.canvas_lint || [];
     pane.replaceChildren();
 
@@ -575,7 +672,7 @@
       b.onclick = () => { tab = key; renderAll(); };
       tabs.append(b);
     }
-    const revEl = el("span", "cv-rev", `r${canvas.rev || 0}`);
+    const revEl = el("span", "cv-rev", `rev ${canvas.rev || 0}`);
     const addBtn = el("button", "cv-btn" + (addBarOpen ? " active" : ""), "+ Card");
     addBtn.type = "button";
     addBtn.onclick = () => { addBarOpen = !addBarOpen; renderAll(); $(".cv-add-bar input", pane)?.focus(); };
@@ -590,11 +687,7 @@
         bridge()?.toast(err.message || String(err));
       }
     };
-    const closeBtn = el("button", "cv-btn", "×");
-    closeBtn.type = "button";
-    closeBtn.title = "Close Canvas (Ctrl/⌘\\)";
-    closeBtn.onclick = () => setOpen(false);
-    head.append(tabs, el("span", "cv-head-grow"), revEl, addBtn, expBtn, closeBtn);
+    head.append(tabs, el("span", "cv-head-grow"), revEl, addBtn, expBtn);
     pane.append(head);
 
     // Quick add bar
@@ -646,6 +739,7 @@
     else if (tab === "report") renderReport(body, canvas);
     else renderMatrix(body, canvas);
     pane.append(body);
+    requestAnimationFrame(flushBursts);
   }
 
   function renderBoard(container, canvas) {
@@ -658,6 +752,8 @@
 
     // SVG edges underneath cards
     const svgNS = "http://www.w3.org/2000/svg";
+    const now = Date.now();
+    const sparks = [];
     const svg = document.createElementNS(svgNS, "svg");
     svg.setAttribute("class", "cv-edges");
     svg.setAttribute("width", "1");
@@ -669,16 +765,32 @@
       const x1 = a.x + 124, y1 = a.y + 42;
       const x2 = b.x + 124, y2 = b.y + 42;
       const midY = (y1 + y2) / 2;
+      const d = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
       const path = document.createElementNS(svgNS, "path");
       path.setAttribute("class", "cv-edge");
       path.dataset.rel = edge.rel;
-      path.setAttribute("d", `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
+      path.setAttribute("d", d);
+      const born = edgeFx.get(edgeKey(edge));
+      if (born) {
+        // pathLength=1 lets one dash cover the whole curve; a negative delay resumes it after re-renders
+        const elapsed = now - born;
+        path.setAttribute("pathLength", "1");
+        path.classList.add("fx-draw");
+        path.style.animationDelay = `-${elapsed}ms`;
+        const spark = el("span", "cv-spark");
+        spark.style.offsetPath = `path("${d}")`;
+        spark.style.animationDelay = `-${elapsed}ms`;
+        spark.style.setProperty("--spark", cssColor(edge.rel === "refutes" ? "--cv-ref" : edge.rel === "supports" ? "--cv-sup" : "--accent"));
+        sparks.push(spark);
+      } else if (selectedId && (edge.from === selectedId || edge.to === selectedId)) {
+        path.classList.add("hot");
+      }
       svg.appendChild(path);
     }
     world.appendChild(svg);
+    sparks.forEach((sp) => world.appendChild(sp));
 
-    const now = Date.now();
-    for (const node of nodes) {
+    nodes.forEach((node, order) => {
       const p = coords.get(node.id) || { x: 24, y: 24 };
       const card = el("div", "cv-card" + (selectedId === node.id ? " selected" : ""));
       card.dataset.id = node.id;
@@ -688,21 +800,31 @@
       card.style.top = `${p.y}px`;
       card.draggable = true;
 
+      const fx = effects.get(node.id);
+      if (fx && now - fx.start < (FX_MS[fx.type] || 900)) {
+        card.classList.add(`fx-${fx.type}`);
+        card.style.animationDelay = `-${now - fx.start}ms`;
+      } else if (introStart && now - introStart < 1400) {
+        const delay = Math.min(order, 18) * 40;
+        card.classList.add("fx-intro");
+        card.style.animationDelay = `${delay - (now - introStart)}ms`;
+      }
       const pulse = pulsing.get(node.id);
-      if (pulse && pulse.until > now) {
+      if (pulse && pulse.until > now && !card.classList.contains("fx-pop")) {
         card.classList.add("pulsing");
         card.style.setProperty("--pulse-color", pulse.color);
+        if (pulse.author) {
+          const tag = el("span", "cv-author-tag", pulse.author);
+          card.append(tag);
+        }
       }
 
       const top = el("div", "cv-card-top");
-      top.append(el("span", "cv-id", node.id));
-      const badgeText = node.kind === "claim" ? node.status || "open" : node.kind;
-      top.append(el("span", `cv-st ${badgeText}`, badgeText));
-      if (node.kind === "claim") {
-        const sup = (node.evidence || []).filter((e) => e.stance === "supports").length;
-        const ref = (node.evidence || []).filter((e) => e.stance === "refutes").length;
-        top.append(el("span", "cv-ev-pill", `+${sup}/−${ref}`));
-      }
+      top.append(el("span", "cv-dot"));
+      const kindLabel = node.kind.charAt(0).toUpperCase() + node.kind.slice(1);
+      top.append(el("span", "cv-id", `${kindLabel} · ${node.id}`));
+      const badgeText = node.kind === "claim" ? node.status || "open" : "";
+      if (badgeText) top.append(el("span", `cv-st ${badgeText}`, badgeText));
       card.append(top);
       card.append(el("div", "cv-card-title", node.title));
 
@@ -712,6 +834,11 @@
 
       const foot = el("div", "cv-card-foot");
       foot.append(el("span", "cv-chip-mini", node.author || "lead"));
+      if (node.kind === "claim") {
+        const sup = (node.evidence || []).filter((e) => e.stance === "supports").length;
+        const ref = (node.evidence || []).filter((e) => e.stance === "refutes").length;
+        if (sup || ref) foot.append(el("span", "cv-ev-pill", `+${sup} / −${ref}`));
+      }
       const openComments = (node.comments || []).filter((c) => !c.resolved).length;
       if (openComments) foot.append(el("span", "cv-chip-mini comment", `✋ ${openComments}`));
       if (node.widget) foot.append(el("span", "cv-chip-mini widget", `◈ ${node.widget.title || node.widget.lang}`));
@@ -732,6 +859,7 @@
           const dx = (mv.clientX - startX) / pan.scale;
           const dy = (mv.clientY - startY) / pan.scale;
           if (!moved && Math.hypot(dx, dy) < 5) return;
+          if (!moved) card.classList.add("dragging");
           moved = true;
           node.pos = { x: Math.round(origX + dx), y: Math.round(origY + dy) };
           card.style.left = `${node.pos.x}px`;
@@ -740,6 +868,7 @@
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          card.classList.remove("dragging");
           if (moved && node.pos) {
             savePos(node.id, node.pos.x, node.pos.y);
             renderAll();
@@ -753,7 +882,7 @@
       });
 
       world.appendChild(card);
-    }
+    });
 
     board.appendChild(world);
 
@@ -1184,7 +1313,7 @@
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
       e.preventDefault();
-      setOpen(!isOpen(), true);
+      setOpen(!isOpen());
     }
   });
 
@@ -1197,12 +1326,13 @@
       currentState = state;
       const color = authorColor(event.author);
       const until = Date.now() + 2400;
-      for (const id of event.touched || []) pulsing.set(id, { color, until });
+      const author = event.author?.id || (typeof event.author === "string" ? event.author : "");
+      for (const id of event.touched || []) pulsing.set(id, { color, until, author });
       tickerText = `${event.author?.id || "agent"} · ${event.summary || `rev=${event.rev}`}`;
       // Auto-open canvas the very first time an agent populates nodes in this session
       const nodeCount = activeNodes(state.canvas).length;
-      if (!isOpen() && nodeCount > 0 && localStorage.getItem("hollow-canvas-open") !== "0") {
-        setOpen(true, true);
+      if (!window.hollowPanel?.isOpen() && nodeCount > 0 && localStorage.getItem("hollow-canvas-open") !== "0") {
+        setOpen(true);
       } else {
         renderAll();
       }
@@ -1223,14 +1353,11 @@
         for (const [k, v] of pulsing) if (v.until <= now) pulsing.delete(k);
       }, 2600);
     },
-    toggle: () => setOpen(!isOpen(), true),
-    open: () => setOpen(true, true),
+    toggle: () => setOpen(!isOpen()),
+    open: () => setOpen(true),
     focusNode,
   };
 
-  if (localStorage.getItem("hollow-canvas-open") === "1") {
-    setOpen(true, false);
-  }
   if (window.hollowApp?.getState?.()) {
     window.hollowCanvas.update(window.hollowApp.getState());
   }

@@ -30,25 +30,6 @@
   }
 }
 
-/* Header RAM pill */
-#ram-toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 32px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid var(--border); background: var(--raised);
-  font: 550 12px/1 var(--mono); color: var(--text);
-  transition: border-color .15s, background .15s, color .15s;
-}
-#ram-toggle:hover { border-color: var(--accent); color: var(--accent-text); }
-#ram-toggle.open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-#ram-toggle .ram-badge {
-  padding: 1px 6px; border-radius: 99px; font-size: 10.5px;
-  background: color-mix(in srgb, var(--ram-live) 16%, transparent);
-  color: var(--ram-live);
-}
-#ram-toggle .ram-cache-mini {
-  color: var(--ram-cache); font-size: 11px;
-}
-
 /* Workspace split: main scroll + collapsible right RAM dock */
 #ram-stage {
   flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden;
@@ -154,14 +135,9 @@
 
 /* Right Working Memory Dock */
 #ram-dock {
-  width: var(--ram-dock-w); flex: none; display: flex; flex-direction: column;
-  background: var(--panel); border-left: 1px solid var(--border);
-  min-height: 0; overflow: hidden;
-  transition: margin-right .22s cubic-bezier(.2, .8, .2, 1), opacity .18s ease;
+  flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
 }
-:root[data-ram-dock=closed] #ram-dock {
-  margin-right: calc(-1 * var(--ram-dock-w)); opacity: 0; pointer-events: none;
-}
+#ram-dock #ram-ribbon { border-bottom: 0; background: transparent; padding: 16px 16px 4px; align-items: flex-start; flex-wrap: wrap; }
 .ram-dock-head {
   padding: 12px 14px 10px; border-bottom: 1px solid var(--border);
   display: flex; align-items: center; gap: 8px;
@@ -420,13 +396,7 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
   border-top: 1px solid var(--border);
 }
 
-@media (max-width: 960px) {
-  #ram-dock {
-    position: absolute; top: 0; right: 0; bottom: 0; z-index: 24;
-    box-shadow: -8px 0 32px rgba(0,0,0,.22);
-  }
-  .ram-ribbon-acts .hide-sm { display: none; }
-}
+
 `;
 
   const styleEl = document.createElement("style");
@@ -442,33 +412,11 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
   };
   const compact = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
 
-  // Default closed on narrow viewports, open on wide desktop unless saved otherwise.
-  try {
-    const saved = localStorage.getItem("hollow-ram-dock");
-    if (saved === "closed" || (saved === null && window.innerWidth < 1120)) {
-      document.documentElement.dataset.ramDock = "closed";
-    }
-  } catch { /* ignore */ }
-
   // ---- mount shell elements cleanly around existing main layout ----
   const header = $("main > header");
   const scroll = $("#scroll");
   const composerArea = $(".composer-area");
   if (!header || !scroll || !composerArea) return;
-
-  // Header RAM toggle button
-  const ramToggle = el("button", null);
-  ramToggle.id = "ram-toggle";
-  ramToggle.type = "button";
-  ramToggle.title = "Toggle Working Memory (RAM) dock (Ctrl/⌘J)";
-  ramToggle.innerHTML =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-    '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>' +
-    '<path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>' +
-    '<span>RAM</span><span class="ram-cache-mini" id="ram-toggle-cache"></span><span class="ram-badge" id="ram-toggle-slots">0</span>';
-  const changesBtn = $("#changes");
-  if (changesBtn) changesBtn.before(ramToggle);
-  else header.append(ramToggle);
 
   // Live RAM Flamebar Ribbon right under header
   const ribbon = el("div", "empty-ram");
@@ -479,26 +427,33 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
       '<div class="ram-bar" id="ram-bar" role="list" aria-label="Model Working Memory map"></div>' +
     "</div>" +
     '<div class="ram-ribbon-acts" id="ram-ribbon-acts"></div>';
-  header.after(ribbon);
 
-  // Wrap #scroll and #ram-dock in #ram-stage
-  const stage = el("div");
-  stage.id = "ram-stage";
-  scroll.before(stage);
-  stage.append(scroll);
+  // Wrap #scroll in #ram-stage (panel.js normally made it already)
+  let stage = $("#ram-stage");
+  if (!stage) {
+    stage = el("div");
+    stage.id = "ram-stage";
+    scroll.before(stage);
+    stage.append(scroll);
+  }
 
-  const dock = el("aside");
+  const dock = el("section");
   dock.id = "ram-dock";
   dock.setAttribute("aria-label", "Working Memory (RAM)");
-  dock.innerHTML =
-    '<div class="ram-dock-head">' +
-      '<h3>Model RAM</h3>' +
-      '<span class="spacer"></span>' +
-      '<button type="button" class="ram-chip-btn" id="ram-dock-xray" title="Inspect literal API payload">X-Ray</button>' +
-      '<button type="button" class="icon-btn" id="ram-dock-close" title="Close RAM dock (Ctrl/⌘J)">✕</button>' +
-    "</div>" +
-    '<div class="ram-dock-body" id="ram-dock-body"></div>';
-  stage.append(dock);
+  dock.innerHTML = '<div class="ram-dock-body" id="ram-dock-body"></div>';
+  dock.prepend(ribbon);
+  const panel = window.hollowPanel;
+  if (panel) {
+    panel.register("memory", {
+      label: "Memory",
+      order: 2,
+      title: "Working memory: what the model sees (Ctrl/⌘J)",
+      el: dock,
+      onShow: () => currentState?.ram && renderDock(currentState.ram),
+    });
+  } else {
+    stage.append(dock);
+  }
 
   // Floating selection bar above composer
   const selectBar = el("div");
@@ -543,21 +498,14 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
   }
 
   function isDockOpen() {
-    return document.documentElement.dataset.ramDock !== "closed";
+    return window.hollowPanel ? window.hollowPanel.isOpen("memory") : true;
   }
 
   function setDockOpen(open) {
-    if (open) delete document.documentElement.dataset.ramDock;
-    else document.documentElement.dataset.ramDock = "closed";
-    ramToggle.classList.toggle("open", open);
-    try {
-      localStorage.setItem("hollow-ram-dock", open ? "open" : "closed");
-    } catch { /* ignore */ }
+    if (!window.hollowPanel) return;
+    if (open) window.hollowPanel.show("memory");
+    else if (isDockOpen()) window.hollowPanel.hide();
   }
-  ramToggle.classList.toggle("open", isDockOpen());
-  ramToggle.onclick = () => setDockOpen(!isDockOpen());
-  $("#ram-dock-close").onclick = () => setDockOpen(false);
-  $("#ram-dock-xray").onclick = () => openXray();
 
   async function mutateRam(payload) {
     const app = bridge();
@@ -581,8 +529,8 @@ body.busy .ram-bar-inline button { pointer-events: none; opacity: .45; }
     const hasContent = ram.blocks.length > 0 || ram.slots.length > 0;
     ribbon.classList.toggle("empty-ram", !hasContent);
 
-    $("#ram-toggle-slots").textContent = `${s.live_file_count + s.note_count} live`;
-    $("#ram-toggle-cache").textContent = s.matched_prefix_messages > 0 ? `⚡${s.cache_hit_pct}%` : "";
+    const pinned = s.live_file_count + s.note_count;
+    window.hollowPanel?.setBadge("memory", pinned || "");
     if (!hasContent) return;
 
     const meta = $("#ram-flame-meta");
