@@ -1144,18 +1144,30 @@ function modelDisplayName(slug) {
   const hit = options?.models?.find((m) => m.slug === slug);
   return hit?.name || slug || "default";
 }
+function emptyPills() {
+  return [modelDisplayName(state.model), `effort ${state.effort}`, `${state.profile} profile`];
+}
+
 function render() {
   const messages = state.messages;
+  const shown = transcript.children.length === 1 ? transcript.querySelector(":scope > .empty") : null;
+  if (!messages.length && shown) {
+    // Already on the empty screen: update it in place, so its entrance animation doesn't replay
+    // (render runs again after every command and when the model list arrives).
+    const pills = shown.querySelectorAll(":scope > .sub > .pill-mini");
+    emptyPills().forEach((text, i) => { if (pills[i]) pills[i].textContent = text; });
+    window.hollowRam?.update(state);
+    window.hollowCanvas?.update(state);
+    window.hollowSwarm?.update(state);
+    updateJump();
+    return;
+  }
   transcript.replaceChildren();
   if (!messages.length) {
     const empty = el("div", "empty");
     empty.append(el("span", "logo big"), el("h2", null, "What should hollow build?"));
     const sub = el("div", "sub");
-    sub.append(
-      el("span", "pill-mini", modelDisplayName(state.model)),
-      el("span", "pill-mini", `effort ${state.effort}`),
-      el("span", "pill-mini", `${state.profile} profile`),
-    );
+    sub.append(...emptyPills().map((text) => el("span", "pill-mini", text)));
     empty.append(sub);
     const suggest = el("div", "suggest");
     for (const text of SUGGESTIONS) {
