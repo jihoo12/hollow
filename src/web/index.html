@@ -1852,7 +1852,11 @@ async function listen() {
           const block = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
           const data = block.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
-          if (data) onEvent(JSON.parse(data));
+          if (data) {
+            const parsed = JSON.parse(data);
+            onEvent(parsed);
+            window.dispatchEvent(new CustomEvent("hollow-sse", { detail: parsed }));
+          }
         }
       }
     } catch { /* reconnect below */ }
@@ -1892,6 +1896,8 @@ const SLASH_META = [
   { cmd: "/dedupe", desc: "Mute stale duplicate file reads (0 tokens)", instant: true },
   { cmd: "/xray", desc: "Inspect the exact API payload sent to the model", instant: true },
   { cmd: "/agents", desc: "Show available delegate agents", instant: true },
+  { cmd: "/evolve", desc: "Open the Autopoietic Evolution Lab workbench", instant: true },
+  { cmd: "/distill", desc: "Distill this session into a verified regression eval", instant: true },
 ];
 let acItems = [];
 let acFocus = 0;
@@ -1969,6 +1975,8 @@ const SLASH = {
   "/ram": () => window.hollowRam?.toggleDock(),
   "/canvas": () => window.hollowCanvas?.toggle(),
   "/swarm": () => window.hollowSwarm?.toggle(),
+  "/evolve": () => window.hollowEvo?.setMode("lab"),
+  "/distill": () => window.hollowEvo?.openDistillModal(),
   "/xray": () => window.hollowRam?.openXray(),
   "/dedupe": () => window.hollowRam?.mutate({ action: "dedupe_reads" }),
   "/mount": (v) => v ? window.hollowRam?.mutate({ action: "mount_file", path: v }) : window.hollowRam?.toggleDock(),
@@ -2102,9 +2110,11 @@ else {
   loadOptions();
 }
 </script>
+<script src="d3.min.js"></script>
 <script src="panel.js"></script>
 <script src="ram.js"></script>
 <script src="canvas.js"></script>
 <script src="swarm.js"></script>
+<script src="evolve.js"></script>
 </body>
 </html>

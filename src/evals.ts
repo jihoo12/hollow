@@ -30,6 +30,7 @@ export interface Task {
   prompt: string;
   check: string;
   setup: string;
+  split?: "train" | "holdout";
 }
 
 export interface TraceTool {
@@ -106,7 +107,9 @@ export function parseTask(name: string, text: string): Task {
     }
   }
   const value = (field: string) => (fields[field] ?? []).join("\n").trim();
-  const task = { name, prompt: match[2].trim(), check: value("check"), setup: value("setup") };
+  const rawSplit = value("split").toLowerCase();
+  const split = rawSplit === "train" || rawSplit === "holdout" ? rawSplit : undefined;
+  const task: Task = { name, prompt: match[2].trim(), check: value("check"), setup: value("setup"), ...(split ? { split } : {}) };
   if (!task.check) throw new Error(`${name}: missing 'check' (a shell command that exits 0 when the task is done)`);
   if (!task.prompt) throw new Error(`${name}: the prompt after the front matter is empty`);
   return task;
@@ -272,6 +275,52 @@ export function summarize(results: Result[], profiles: string[], tasks: Task[]):
     }),
   ]);
   return `${table([header, ...rows])}\n\n${table([["task", ...profiles], ...perTask])}`;
+}
+
+export async function runOneTask(
+  args: Args, credentials: oauth.Credentials | null, profile: string, task: Task, run: number, signal: AbortSignal,
+): Promise<Result> {
+  return runOne(args, credentials, profile, task, run, signal);
+}
+
+/** Evaluate an isolated profile directory (outside profiles/) against a list of tasks with bounded concurrency. */
+export async function evaluateGenomeDir(
+  args: Args,
+  credentials: oauth.Credentials | null,
+  genomeDir: string,
+  tasks: Task[],
+  options: { repeat?: number; concurrency?: number; signal: AbortSignal; onResult?: (result: Result) => void },
+): Promise<Result[]> {
+  const absDir = path.resolve(genomeDir);
+  const profilesDir = path.dirname(absDir);
+  const profile = path.basename(absDir);
+  const scopedArgs: Args = { ...args, profilesDir, profile };
+  const repeat = Math.max(1, options.repeat ?? 1);
+  const concurrency = Math.max(1, options.concurrency ?? 1);
+  const jobs: { task: Task; run: number }[] = [];
+  for (const task of tasks) {
+    for (let run = 1; run <= repeat; run++) jobs.push({ task, run });
+  }
+  const results: (Result | undefined)[] = new Array(jobs.length);
+  let next = 0;
+  const worker = async () => {
+    while (!options.signal.aborted) {
+      const idx = next++;
+      if (idx >= jobs.length) break;
+      const { task, run } = jobs[idx];
+      const res = await runOne(scopedArgs, credentials, profile, task, run, options.signal);
+      results[idx] = res;
+      options.onResult?.(res);
+    }
+  };
+  const workers = Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker());
+  const outcomes = await Promise.allSettled(workers);
+  let fatal: unknown = null;
+  for (const outcome of outcomes) {
+    if (outcome.status === "rejected" && (fatal === null || isInterrupt(outcome.reason))) fatal = outcome.reason;
+  }
+  if (fatal !== null) throw fatal;
+  return results.filter((item): item is Result => item !== undefined);
 }
 
 export async function runEvals(args: Args, credentials: oauth.Credentials | null): Promise<number> {

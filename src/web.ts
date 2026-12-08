@@ -25,6 +25,8 @@ import {
   runSessionTurn, sessionDelegates, sessionEffort, sessionModel, undoProfile,
 } from "./sessions.ts";
 import * as checkpoints from "./checkpoints.ts";
+import * as distillMod from "./distill.ts";
+import * as evolveMod from "./evolve.ts";
 import * as ram from "./ram.ts";
 import { listSessions } from "./storage.ts";
 import * as swarmMod from "./swarm.ts";
@@ -373,6 +375,9 @@ export class WebApp {
   server: http.Server | null = null;
   private activeSwarm: swarmMod.SwarmRuntime | null = null;
   private workerTokens = new Map<string, { author: canvasMod.Author; focus?: string; seenBatches: Set<string> }>();
+  private evolveController: AbortController | null = null;
+  private activeEvolveId: string | null = null;
+  evolveRoot: string = evolveMod.DEFAULT_EVOLVE_DIR;
   private uiSignature = "";
   private uiPending = false;
   private poller: NodeJS.Timeout | undefined;
@@ -816,6 +821,11 @@ export class WebApp {
 
   async close(): Promise<void> {
     clearInterval(this.poller);
+    if (this.evolveController) {
+      interrupt(this.evolveController);
+      this.evolveController = null;
+      this.activeEvolveId = null;
+    }
     if (!this.server) return;
     const server = this.server;
     this.server = null;
@@ -929,6 +939,24 @@ export class WebApp {
         if (pathname === "/api/swarm") {
           return json(response, 200, { swarm: swarmMod.ensureSwarm(this.session) });
         }
+        if (pathname === "/api/evolve/runs") {
+          return json(response, 200, {
+            runs: evolveMod.listEvolutionRuns(this.evolveRoot),
+            activeId: this.activeEvolveId,
+            running: this.evolveController !== null,
+            suites: evolveMod.listEvalSuites(process.cwd()),
+            profiles: listProfiles(this.args.profilesDir),
+            activeProfile: profileName(this.args, this.session),
+            modes: [...evolveMod.EVOLVE_MODES],
+            critics: [...evolveMod.CRITIC_KINDS],
+          });
+        }
+        if (pathname === "/api/evolve/run") {
+          const id = new URL(request.url ?? "/", "http://localhost").searchParams.get("id") ?? "";
+          if (!id) return json(response, 400, { error: "Missing ?id= parameter." });
+          const archive = evolveMod.loadEvolutionRun(this.evolveRoot, id);
+          return json(response, 200, { archive, active: this.activeEvolveId === id });
+        }
       } else if (method === "POST") {
         const data = await readBody(request);
         if (pathname === "/api/canvas/ops") {
@@ -1016,6 +1044,104 @@ export class WebApp {
         if (pathname === "/api/ram") {
           const message = await this.mutateRam(data);
           return json(response, 200, message ? { ...this.state(), message } : this.state());
+        }
+        if (pathname === "/api/evolve/start") {
+          if (this.evolveController) return json(response, 409, { error: "An evolution run is already active. Stop it first." });
+          const evalDir = String(data.evalDir ?? "evals").trim();
+          const holdoutDir = typeof data.holdoutDir === "string" && data.holdoutDir.trim() ? data.holdoutDir.trim() : null;
+          const baseProfile = typeof data.baseProfile === "string" && data.baseProfile.trim()
+            ? data.baseProfile.trim()
+            : profileName(this.args, this.session);
+          const generations = Number.isInteger(data.generations) ? Number(data.generations) : 3;
+          const branches = Number.isInteger(data.branches) ? Number(data.branches) : 2;
+          const repeat = Number.isInteger(data.repeat) ? Number(data.repeat) : 1;
+          const concurrency = Number.isInteger(data.concurrency) ? Number(data.concurrency) : 2;
+          const modeRaw = String(data.mode ?? "full");
+          const mode = (evolveMod.EVOLVE_MODES as readonly string[]).includes(modeRaw)
+            ? (modeRaw as evolveMod.EvolveMode)
+            : "full";
+          const criticRaw = String(data.critic ?? "hollow");
+          const critic = (evolveMod.CRITIC_KINDS as readonly string[]).includes(criticRaw)
+            ? (criticRaw as evolveMod.CriticKind)
+            : "hollow";
+
+          // Validate evalDir synchronously so immediate 400 errors surface cleanly
+          if (!fs.existsSync(path.resolve(evalDir))) {
+            return json(response, 400, { error: `Eval folder not found: ${evalDir}` });
+          }
+
+          const controller = new AbortController();
+          this.evolveController = controller;
+          void evolveMod
+            .runEvolution(this.args, this.credentials, {
+              evalDir,
+              holdoutDir,
+              baseProfile,
+              generations,
+              branches,
+              mode,
+              critic,
+              repeat,
+              concurrency,
+              evolveRoot: this.evolveRoot,
+              signal: controller.signal,
+              onEvent: (ev) => {
+                if (ev.kind === "start") this.activeEvolveId = ev.archive.id;
+                this.hub.broadcast("evolve_event", ev as unknown as Record<string, unknown>);
+              },
+            })
+            .catch((error) => {
+              if (!isInterrupt(error)) {
+                this.hub.broadcast("evolve_event", {
+                  kind: "error",
+                  runId: this.activeEvolveId,
+                  error: errorText(error),
+                });
+              }
+            })
+            .finally(() => {
+              this.evolveController = null;
+              this.activeEvolveId = null;
+            });
+          return json(response, 202, { ok: true, status: "starting" });
+        }
+        if (pathname === "/api/evolve/stop") {
+          const stopping = this.evolveController !== null;
+          if (this.evolveController) interrupt(this.evolveController);
+          return json(response, 200, { stopping });
+        }
+        if (pathname === "/api/evolve/promote") {
+          const runId = String(data.runId ?? "").trim();
+          const nodeId = String(data.nodeId ?? "").trim();
+          const targetProfile = String(data.profile ?? "").trim();
+          if (!runId || !nodeId || !targetProfile) {
+            return json(response, 400, { error: "runId, nodeId, and profile are required." });
+          }
+          const result = evolveMod.promoteGenome(this.evolveRoot, runId, nodeId, this.args.profilesDir, targetProfile);
+          if (data.activate) {
+            if (!this.busy) {
+              this.args.profile = targetProfile;
+              this.session.profile = targetProfile;
+              await applySystemPrompt(this.args, this.session);
+              this.hub.broadcast("state", this.state());
+            }
+          }
+          return json(response, 200, { ok: true, profile: result.profile, archive: result.archive, state: this.state() });
+        }
+        if (pathname === "/api/distill") {
+          const note = typeof data.note === "string" ? data.note : "";
+          const split = data.split === "holdout" ? "holdout" : "train";
+          const verifyBaseline = Boolean(data.verifyBaseline);
+          const outputDir = typeof data.outputDir === "string" && data.outputDir.trim()
+            ? data.outputDir.trim()
+            : distillMod.DEFAULT_DISTILLED_DIR;
+          const res = await distillMod.distillSessionToEval(this.args, this.credentials, this.session, {
+            note,
+            split,
+            verifyBaseline,
+            outputDir,
+          });
+          return json(response, 200, { ...res, suites: evolveMod.listEvalSuites(process.cwd()) });
         }
       }
     } catch (error) {

@@ -4,6 +4,7 @@ import { isInterrupt } from "./abort.ts";
 import * as canvasMod from "./canvas.ts";
 import * as context from "./context.ts";
 import { isExternalAgent, runDelegateTask, type AgentConfig, type ExternalAgent } from "./delegates.ts";
+import type { LoadedHook, RecentToolCall } from "./hooks.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import type { PromptFn } from "./profiles.ts";
@@ -35,7 +36,7 @@ export class MaxStepsReached extends Error {
   }
 }
 
-export type Refresh = () => Promise<{ system: string; specs: ToolSpec[]; handlers: Handlers }>;
+export type Refresh = () => Promise<{ system: string; specs: ToolSpec[]; handlers: Handlers; hooks?: LoadedHook[] }>;
 
 /** The model clients the loop calls. Tests replace them with fakes. */
 export const providers = {
@@ -448,6 +449,8 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
   const startLen = messages.length;
   let stepTools: ToolSpec[] = tools.TOOLS;
   let handlers: Handlers = {};
+  let stepHooks: LoadedHook[] = [];
+  const recentCalls: RecentToolCall[] = [];
   let progressed = false;
   let recoveries = 0;
   const out = ui.current();
@@ -554,6 +557,7 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
         const loaded = await refresh();
         stepTools = loaded.specs;
         handlers = loaded.handlers;
+        stepHooks = loaded.hooks ?? [];
         if (loaded.system && messages.length && messages[0].role === "system") {
           messages[0] = { role: "system", content: loaded.system };
         }
@@ -627,9 +631,18 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
           depth === 0 && name === "task"
             ? { ...stepHandlers, task: (args) => runTask(args, system, options, (log) => void (callTaskLog = log)) }
             : stepHandlers;
-        const output = await tools.executeTool(name, fn.arguments ?? "", {
-          timeout, confirm, handlers: callHandlers, signal, cwd: options.cwd,
+        const rawToolArgs = fn.arguments ?? "";
+        const output = await tools.executeTool(name, rawToolArgs, {
+          timeout, confirm, handlers: callHandlers, hooks: stepHooks, step: step + 1, recentCalls: recentCalls.slice(-20), signal, cwd: options.cwd,
         });
+        const cleanArgs = rawToolArgs.replace(/\s+/g, " ").trim();
+        recentCalls.push({
+          step: step + 1,
+          tool: name,
+          argsPreview: cleanArgs.length > 120 ? cleanArgs.slice(0, 119) + "…" : cleanArgs,
+          error: output.startsWith("[error]") || /\[exit_code=(?!0\])/.test(output),
+        });
+        if (recentCalls.length > 40) recentCalls.splice(0, recentCalls.length - 40);
         const result: Message = { role: "tool", tool_call_id: call.id, content: output };
         if (callTaskLog) result.subagent = callTaskLog;
         return result;

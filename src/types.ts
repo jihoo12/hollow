@@ -131,6 +131,13 @@ export interface Args {
   resume: string | null; // null: new session, "": latest, else an ID or prefix
   sessions: boolean;
   eval: string | null; // a folder of task files
+  evolve: string | null; // run closed-loop harness evolution over this eval folder
+  holdout: string | null; // optional separate holdout eval folder for --evolve
+  generations: number; // number of evolution generations (default 3)
+  branches: number; // candidate mutations per generation (default 2)
+  evolveMode: "full" | "prompt-only" | "prompt-tool" | "no-archive";
+  critic: "hollow" | "claude" | "agy";
+  distill: string | null; // distill a session (ID, prefix, or "" for latest) into a verified eval
   repeat: number;
   concurrency: number;
   login: boolean;

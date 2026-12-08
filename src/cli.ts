@@ -15,7 +15,9 @@ import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 import { eprint, print } from "./ui.ts";
 import { WebApp } from "./web.ts";
+import { distillSessionToEval } from "./distill.ts";
 import { runEvals } from "./evals.ts";
+import { CRITIC_KINDS, EVOLVE_MODES, runEvolveCli } from "./evolve.ts";
 
 export function loadDotenv(file = ".env"): void {
   let text: string;
@@ -103,8 +105,27 @@ const OPTIONS: Option[] = [
     flags: ["--eval"], key: "eval", kind: "string", exclusive: true,
     help: "Run the task files in this folder and report how the profile does (--profile a,b compares several)",
   },
-  { flags: ["--repeat"], key: "repeat", kind: "int", help: "With --eval, runs per task and profile (default 1)" },
-  { flags: ["--concurrency", "-j"], key: "concurrency", kind: "int", help: "With --eval, parallel runs (default 1, HOLLOW_EVAL_CONCURRENCY)" },
+  {
+    flags: ["--evolve"], key: "evolve", kind: "string", exclusive: true,
+    help: "Run closed-loop autopoietic harness evolution on this eval folder",
+  },
+  { flags: ["--holdout"], key: "holdout", kind: "string", help: "With --evolve, separate holdout eval folder for generalization" },
+  { flags: ["--generations"], key: "generations", kind: "int", help: "With --evolve, number of evolution generations (default 3)" },
+  { flags: ["--branches"], key: "branches", kind: "int", help: "With --evolve, candidate mutations per generation (default 2)" },
+  {
+    flags: ["--evolve-mode"], key: "evolveMode", kind: "choice", choices: [...EVOLVE_MODES],
+    help: `With --evolve, ablation mode (${EVOLVE_MODES.join(", ")}; default: full)`,
+  },
+  {
+    flags: ["--critic"], key: "critic", kind: "choice", choices: [...CRITIC_KINDS],
+    help: `With --evolve, diagnosis/mutation critic (${CRITIC_KINDS.join(", ")}; default: hollow)`,
+  },
+  {
+    flags: ["--distill"], key: "distill", kind: "optional", exclusive: true,
+    help: "Distill a session's failure trace (ID, prefix, or latest) into a verified regression eval",
+  },
+  { flags: ["--repeat"], key: "repeat", kind: "int", help: "With --eval/--evolve, runs per task and profile (default 1)" },
+  { flags: ["--concurrency", "-j"], key: "concurrency", kind: "int", help: "With --eval/--evolve, parallel runs (default 1, HOLLOW_EVAL_CONCURRENCY)" },
   { flags: ["--login"], key: "login", kind: "flag", exclusive: true, help: "Sign in with ChatGPT (official OAuth) and exit" },
   { flags: ["--logout"], key: "logout", kind: "flag", exclusive: true, help: "Revoke and remove saved ChatGPT OAuth credentials" },
   { flags: ["--models"], key: "models", kind: "flag", exclusive: true, help: "List available ChatGPT OAuth models and exit" },
@@ -164,6 +185,13 @@ export function defaultArgs(): Args {
     resume: null,
     sessions: false,
     eval: null,
+    evolve: null,
+    holdout: null,
+    generations: 3,
+    branches: 2,
+    evolveMode: "full",
+    critic: "hollow",
+    distill: null,
     repeat: 1,
     concurrency: envInt("HOLLOW_EVAL_CONCURRENCY") ?? 1,
     login: false,
@@ -317,6 +345,27 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (args.eval !== null) {
       if (args.prompt.length || args.web || args.json) throw new Error("--eval takes no prompt, --web or --json.");
       return await runEvals(args, selectCredentials(args));
+    }
+    if (args.evolve !== null) {
+      if (args.prompt.length || args.web || args.json) throw new Error("--evolve takes no prompt, --web or --json.");
+      return await runEvolveCli(args, selectCredentials(args));
+    }
+    if (args.distill !== null) {
+      if (args.web || args.json) throw new Error("--distill cannot be combined with --web or --json.");
+      const credentials = selectCredentials(args);
+      const session = await activateSession(args, authModeOf(credentials), args.distill);
+      const note = args.prompt.join(" ").trim();
+      const res = await distillSessionToEval(args, credentials, session, { note, verifyBaseline: true });
+      if (!res.saved) {
+        eprint(`[distill rejected] ${res.validity.reason ?? "failed validity gate"}`);
+        return 1;
+      }
+      print(
+        `Distilled regression eval: ${res.file}\n` +
+        `Failure mode: ${res.draft.failureMode}\n` +
+        `Validity: setup=OK, checkFailsOnBase=OK, baselinePassed=${res.validity.baselinePassed}`,
+      );
+      return 0;
     }
     if (args.web && args.prompt.length) throw new Error("--web takes no prompt: type it in the browser.");
     if (args.web && args.json) throw new Error("--json is for one-shot prompts, not --web.");

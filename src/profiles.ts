@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildInitialMessages, type Refresh } from "./agent.ts";
 import { listDelegatesFrom } from "./delegates.ts";
+import { loadHooks } from "./hooks.ts";
 import { loadTools } from "./tools.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -247,11 +248,12 @@ export function createProfile(directory: string, name: string, source: string | 
   return target;
 }
 
-/** Problems the agent should fix in its profile: tools that fail to load, a broken config.json. */
+/** Problems the agent should fix in its profile: tools/hooks that fail to load, a broken config.json. */
 async function profileErrors(profile: string): Promise<string[]> {
   const { errors } = await loadTools(profile);
+  const { errors: hookErrors } = await loadHooks(profile);
   const configError = readConfig(profile).error;
-  return configError ? [...errors, configError] : errors;
+  return [...errors, ...hookErrors, ...(configError ? [configError] : [])];
 }
 
 export async function loadSystemPrompt(
@@ -271,16 +273,18 @@ export async function loadSystemPrompt(
   return prompt.trim();
 }
 
-/** Reload the system prompt and tools before each step, so the agent's own edits apply right away. */
+/** Reload the system prompt, tools, and guard hooks before each step, so the agent's own edits apply right away. */
 export function makeRefresh(args: Args, session: Session, cwd?: string, frozenWorkspace?: string): Refresh {
   const profile = profileDir(args, session);
   // Freeze the workspace snapshot for the turn so file edits don't churn the system prompt and break prompt caching.
   const workspace = frozenWorkspace ?? workspaceHint(cwd);
   return async () => {
     const { specs, handlers, errors } = await loadTools(profile);
+    const { hooks, errors: hookErrors } = await loadHooks(profile);
+    errors.push(...hookErrors);
     const configError = readConfig(profile).error;
     if (configError) errors.push(configError);
-    return { system: await loadSystemPrompt(args, session, errors, { cwd, workspace }), specs, handlers };
+    return { system: await loadSystemPrompt(args, session, errors, { cwd, workspace }), specs, handlers, hooks };
   };
 }
 

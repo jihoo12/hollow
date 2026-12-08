@@ -8,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Interrupted, throwIfAborted } from "./abort.ts";
+import { runAfterHooks, runBeforeHooks, type LoadedHook, type RecentToolCall } from "./hooks.ts";
 import type { Handler, Handlers, ToolArgs, ToolContext, ToolSpec } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
@@ -189,6 +190,9 @@ export interface ExecuteOptions {
   timeout: number;
   confirm: boolean;
   handlers?: Handlers;
+  hooks?: LoadedHook[];
+  step?: number;
+  recentCalls?: RecentToolCall[];
   signal?: AbortSignal;
   cwd?: string;
 }
@@ -222,12 +226,34 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
   }
 
   const out = ui.current();
-  const detail = name === "bash" ? command : name === "task" && typeof args.prompt === "string" ? taskDetail(args) : rawArgs;
+  const cwd = options.cwd ?? process.cwd();
+  const activeHooks = options.hooks ?? [];
+  const step = options.step ?? 0;
+  const recentCalls = options.recentCalls ?? [];
+  let beforeNotes: string[] = [];
+
+  if (activeHooks.length) {
+    const before = await runBeforeHooks(
+      activeHooks,
+      { tool: name, cwd, step, recentCalls, signal: options.signal },
+      args,
+    );
+    if (before.blocked) {
+      const blockedResult = `[error] [hook:${before.hookName ?? "guard"} blocked] ${before.reason ?? "blocked"}`;
+      out.toolCall(name, name === "bash" ? command : rawArgs);
+      out.toolResult(name, blockedResult);
+      return blockedResult;
+    }
+    args = before.args;
+    if (name === "bash" && typeof args.command === "string") command = args.command;
+    beforeNotes = before.notes;
+  }
+
+  const detail = name === "bash" ? command : name === "task" && typeof args.prompt === "string" ? taskDetail(args) : JSON.stringify(args);
   out.toolCall(name, detail);
   if (options.confirm && !(await out.confirm(options.signal))) return "[denied by user]";
 
   let result: string;
-  const cwd = options.cwd ?? process.cwd();
   if (name === "bash") {
     result = await runBash(command, options.timeout, options.signal, cwd);
   } else {
@@ -246,6 +272,16 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
       const trace = error instanceof Error ? (error.stack ?? errorText(error)) : String(error);
       result = "[error] tool raised:\n" + truncateOutput(trace);
     }
+  }
+  if (beforeNotes.length) result = `${result}\n${beforeNotes.join("\n")}`;
+  if (activeHooks.length) {
+    const isErr = result.startsWith("[error]") || /\[exit_code=(?!0\])/.test(result);
+    const after = await runAfterHooks(
+      activeHooks,
+      { tool: name, args, error: isErr, cwd, step, recentCalls, signal: options.signal },
+      result,
+    );
+    result = after.output;
   }
   out.toolResult(name, result);
   return result;
