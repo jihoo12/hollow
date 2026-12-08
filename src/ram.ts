@@ -409,6 +409,7 @@ function stripDisplayFields(message: Message): Message {
     muted: _muted,
     mute_reason: _muteReason,
     usage: _usage,
+    turn: _turn,
     ...rest
   } = message;
   if (speaker && speaker !== "hollow") return { role: "user", content: `[${speaker}]: ${message.content ?? ""}` };

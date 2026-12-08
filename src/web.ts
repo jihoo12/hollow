@@ -22,8 +22,9 @@ import {
 } from "./profiles.ts";
 import {
   activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
-  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, sessionTree, checkoutTurn, undoProfile,
 } from "./sessions.ts";
+import * as treeMod from "./tree.ts";
 import * as checkpoints from "./checkpoints.ts";
 import * as distillMod from "./distill.ts";
 import * as evolveMod from "./evolve.ts";
@@ -276,7 +277,7 @@ export function sessionSummary(session: Session): Record<string, unknown> {
 /** What the page shows of a stored message: no opaque reasoning items, plus its index in the session. */
 export function visibleMessage(message: Message, index?: number): Record<string, unknown> {
   const shown: Record<string, unknown> = {};
-  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity", "subagent", "muted", "mute_reason"]) {
+  for (const key of ["role", "content", "tool_calls", "tool_call_id", "speaker", "activity", "subagent", "muted", "mute_reason", "turn"]) {
     if (key in message) shown[key] = message[key];
   }
   if (index !== undefined) shown.index = index;
@@ -415,6 +416,7 @@ export class WebApp {
       canvas,
       canvas_lint: canvasMod.computeLint(canvas),
       swarm,
+      tree: this.treeState(),
       messages: session.messages
         .map((message, index) => visibleMessage(message, index))
         .filter((message) => message.role !== "system"),
@@ -423,6 +425,16 @@ export class WebApp {
       pending_confirm: this.hub.confirmId,
       delegates: sessionDelegates(args, session),
     };
+  }
+
+  /** The conversation tree for the canvas: every turn with its messages (display fields only, never sent to the model). */
+  treeState(): treeMod.TreeView {
+    const tree = treeMod.view(sessionTree(this.session), this.session.messages, true);
+    for (const node of tree.nodes) {
+      const start = node.index;
+      node.body = (node.body ?? []).map((message, i) => visibleMessage(message, start === null ? undefined : start + i) as Message);
+    }
+    return tree;
   }
 
   /** Models and efforts the account offers (OAuth only; may need the network). */
@@ -645,6 +657,7 @@ export class WebApp {
     delete this.session.cache_state;
     delete this.session.canvas;
     delete this.session.swarm;
+    delete this.session.tree;
     await replaceMessages(this.args, this.session, this.authMode, initial);
   }
 
@@ -976,6 +989,19 @@ export class WebApp {
             await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
           }
           return json(response, 200, { updated });
+        }
+        if (pathname === "/api/tree/checkout") {
+          if (this.busy) throw new Busy();
+          await checkoutTurn(this.args, this.session, this.authMode, typeof data.id === "string" && data.id ? data.id : null);
+          return json(response, 200, this.state());
+        }
+        if (pathname === "/api/tree/pos") {
+          const tree = sessionTree(this.session);
+          treeMod.setPositions(tree, isRecord(data.positions) ? data.positions : {});
+          if (!this.busy && this.session.updated_at !== null) {
+            await replaceMessages(this.args, this.session, this.authMode, this.session.messages);
+          }
+          return json(response, 200, { ok: true });
         }
         if (pathname === "/api/canvas/export") {
           const slug = typeof data.slug === "string" ? data.slug : undefined;

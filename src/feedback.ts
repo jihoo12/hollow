@@ -370,6 +370,19 @@ export function markProfileUndo(turns: FeedbackTurn[]): FeedbackTurn | null {
 }
 
 /**
+ * The user switched branches in the conversation tree: freeze open turns (the next message does not follow
+ * them) and forget message indices, which no longer point at the same messages.
+ */
+export function detachTurns(turns: FeedbackTurn[]): void {
+  safe(() => {
+    for (const turn of turns) {
+      settle(turn, { final: true });
+      turn.index = -1;
+    }
+  }, undefined);
+}
+
+/**
  * Recompute a turn's "after" signals from the workspace as it is now and, with next, from the message
  * that followed. With final, the label is frozen. Reading files only: it never writes the workspace.
  */

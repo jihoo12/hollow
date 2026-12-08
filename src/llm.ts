@@ -267,7 +267,7 @@ export interface ChatOptions {
 export async function callLlm(messages: Message[], options: ChatOptions): Promise<Message> {
   const { baseUrl, apiKey, model, tools, effort, onText, signal } = options;
   const url = baseUrl.replace(/\/+$/, "") + "/chat/completions";
-  const chatMessages = messages.map(({ reasoning_items: _, ...rest }) => rest);
+  const chatMessages = messages.map(({ reasoning_items: _, turn: _turn, ...rest }) => rest);
   const payload: Record<string, unknown> = { model, messages: chatMessages };
   if (tools?.length) payload.tools = tools;
   if (effort) payload.reasoning_effort = effort;

@@ -25,6 +25,7 @@ export interface Message {
   subagent?: Message[]; // on a task's tool message: what the sub-agent did, for display
   muted?: boolean; // excluded from model payload while staying visible (and reversible) in RAM UI
   mute_reason?: string; // optional short note explaining why this block was muted (e.g. live slot pointer)
+  turn?: string; // on a turn's first (user) message: its node in the conversation tree
   [key: string]: unknown;
 }
 
@@ -89,6 +90,7 @@ export interface Session {
   cache_state?: CacheState;
   canvas?: unknown;
   swarm?: unknown;
+  tree?: unknown; // conversation tree (src/tree.ts): branches off the active path
   effort?: string;
   profile?: string;
   [key: string]: unknown;

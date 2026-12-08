@@ -13,7 +13,7 @@ import * as ram from "./ram.ts";
 import * as swarmMod from "./swarm.ts";
 import {
   activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
-  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile, checkoutTurn, describeTree,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -192,6 +192,8 @@ export class Repl {
       "/resume": (argument) => this.switchSession(argument),
       "/new": () => this.switchSession(null),
       "/clear": () => this.clear(),
+      "/tree": () => ui.print(describeTree(this.session)),
+      "/checkout": (argument) => this.checkout(argument),
       "/context": () => ui.print(context.describe(this.session.messages)),
       "/ram": () => ui.print(ram.describeRam(this.session)),
       "/mount": (argument) => this.mount(argument),
@@ -215,7 +217,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /continue  /canvas  /swarm  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /feedback  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /continue  /canvas  /swarm  /ram  /mount  /pin  /mute  /dedupe  /context  /diff  /undo  /feedback  /agents  /tree  /checkout <turn>  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
@@ -363,12 +365,20 @@ export class Repl {
     showSessionId(this.session);
   }
 
+  async checkout(argument: string): Promise<void> {
+    const id = argument.trim().toUpperCase();
+    if (!id) return ui.print(describeTree(this.session));
+    await checkoutTurn(this.args, this.session, this.authMode, id);
+    ui.eprint(`[now at ${id}: the next message continues from it]`);
+  }
+
   async clear(): Promise<void> {
     const initial = buildInitialMessages(await loadSystemPrompt(this.args, this.session));
     this.session.slots = [];
     delete this.session.cache_state;
     delete this.session.canvas;
     delete this.session.swarm;
+    delete this.session.tree;
     await replaceMessages(this.args, this.session, this.authMode, initial);
     ui.eprint("[cleared]");
   }

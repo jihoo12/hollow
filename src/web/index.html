@@ -1024,11 +1024,11 @@ function addUser(text, parent = transcript, index = null) {
     const acts = el("div", "uacts");
     const edit = el("button");
     edit.innerHTML = ICON.edit;
-    edit.title = "Edit and run again (drops everything after it)";
+    edit.title = "Edit and run again (the old turn stays as a branch)";
     edit.onclick = () => editUser(row, bubble, text, index);
     const retry = el("button");
     retry.innerHTML = ICON.retry;
-    retry.title = "Run again from here (drops everything after it)";
+    retry.title = "Run again from here (the old turn stays as a branch)";
     retry.onclick = () => rerun(index, text);
     acts.append(edit, retry);
     row.append(acts);
@@ -1161,6 +1161,7 @@ function render() {
     window.hollowRam?.update(state);
     window.hollowCanvas?.update(state);
     window.hollowSwarm?.update(state);
+    window.hollowChatCanvas?.update(state);
     updateJump();
     return;
   }
@@ -1182,6 +1183,7 @@ function render() {
     window.hollowRam?.update(state);
     window.hollowCanvas?.update(state);
     window.hollowSwarm?.update(state);
+    window.hollowChatCanvas?.update(state);
     updateJump();
     return;
   }
@@ -1189,6 +1191,7 @@ function render() {
   window.hollowRam?.update(state);
   window.hollowCanvas?.update(state);
   window.hollowSwarm?.update(state);
+    window.hollowChatCanvas?.update(state);
   updateJump();
 }
 
@@ -1297,10 +1300,12 @@ function onEvent(event) {
           while (row?.nextSibling) row.nextSibling.remove();
           row?.remove();
         }
-        addUser(event.text).classList.add("enter");
+        // The canvas view (chatcanvas.js) may host the turn in a block of its own instead of the transcript.
+        const host = window.hollowChatCanvas?.turnHost?.(event) || transcript;
+        addUser(event.text, host).classList.add("enter");
         live = { ...newScope(el("div", "live")), tasks: {} };
         addSpeaker("hollow", live.box);
-        transcript.append(live.box);
+        host.append(live.box);
         thinking(true);
       });
       scroller.scrollTop = scroller.scrollHeight;
@@ -1400,6 +1405,7 @@ function onEvent(event) {
       if (state && event.swarm) {
         state.swarm = event.swarm;
         window.hollowSwarm?.update(state);
+    window.hollowChatCanvas?.update(state);
       }
       break;
     case "incomplete":
@@ -2122,6 +2128,7 @@ else {
 <script src="ram.js"></script>
 <script src="canvas.js"></script>
 <script src="swarm.js"></script>
+<script src="chatcanvas.js"></script>
 <script src="evolve.js"></script>
 </body>
 </html>

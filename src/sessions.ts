@@ -7,11 +7,13 @@ import { agentConfigFrom, listDelegatesFrom, type AgentConfig, type DelegateInfo
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import * as checkpoints from "./checkpoints.ts";
+import { NOTE_PREFIX } from "./context.ts";
 import * as feedback from "./feedback.ts";
 import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName, promptsDisabled } from "./profiles.ts";
 import * as ram from "./ram.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
 import * as swarmMod from "./swarm.ts";
+import * as treeMod from "./tree.ts";
 import type { Args, CacheState, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
@@ -108,8 +110,17 @@ export async function activateSession(args: Args, authMode: string, resume: stri
 }
 
 export function firstUserText(session: Session): string {
-  const first = session.messages.find((message) => message.role === "user");
-  return String(first?.content ?? "");
+  // With a conversation tree, the session is named after its first turn, whichever branch is active.
+  const tree = isRecord(session.tree) ? session.tree : null;
+  const first = isRecord(tree?.nodes) ? Object.keys(tree.nodes)[0] : undefined;
+  if (first) {
+    const stashed = isRecord(tree?.stash) ? tree.stash[first] : undefined;
+    const list = Array.isArray(stashed) ? (stashed as Message[]) : session.messages;
+    const message = list.find((m) => m.turn === first);
+    if (message) return String(message.content ?? "");
+  }
+  const message = session.messages.find((m) => m.role === "user");
+  return String(message?.content ?? "");
 }
 
 export function printSessions(directory: string): void {
@@ -146,6 +157,54 @@ export interface TurnHooks {
   stats?: agent.TurnStats;
 }
 
+/** A message the user wrote (not a context note or live steering): where a turn of the tree begins. */
+export function isTurnStart(message: Message): boolean {
+  return (
+    message.role === "user" &&
+    typeof message.content === "string" &&
+    !message.content.startsWith(NOTE_PREFIX) &&
+    !message.content.startsWith("[hollow: live steering")
+  );
+}
+
+/** The session's conversation tree; sessions saved before trees existed get one on first use. */
+export function sessionTree(session: Session): treeMod.ConvTree {
+  return treeMod.ensureTree(session, isTurnStart);
+}
+
+/**
+ * Make turn id the head of the conversation: the next message continues from it (null: starts a new
+ * root). Other branches stay in the tree. Open feedback turns are frozen, since the next message no longer follows them.
+ */
+export async function checkoutTurn(args: Args, session: Session, authMode: string, id: string | null): Promise<void> {
+  const tree = structuredClone(sessionTree(session));
+  const messages = treeMod.checkout(tree, session.messages, id);
+  feedback.detachTurns(feedback.feedbackOf(session));
+  session.tree = tree;
+  await replaceMessages(args, session, authMode, messages);
+}
+
+/** /tree: the conversation's turns as an indented outline; `*` marks the active path, `>` the head. */
+export function describeTree(session: Session): string {
+  const { head, nodes } = treeMod.view(sessionTree(session), session.messages);
+  if (!nodes.length) return "No turns yet.";
+  const children = new Map<string | null, typeof nodes>();
+  for (const node of nodes) {
+    const key = node.parent && nodes.some((n) => n.id === node.parent) ? node.parent : null;
+    children.set(key, [...(children.get(key) ?? []), node]);
+  }
+  const lines: string[] = [];
+  const walk = (parent: string | null, depth: number) => {
+    for (const node of children.get(parent) ?? []) {
+      const mark = node.id === head ? ">" : node.active ? "*" : " ";
+      lines.push(`${mark} ${"  ".repeat(depth)}${node.id}  ${node.prompt.slice(0, 70)}`);
+      walk(node.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return lines.join("\n") + "\n\n/checkout <turn> continues from that turn; other branches are kept.";
+}
+
 /** Save the profile before a turn, so its changes can be shown and undone. Failures only warn. */
 export function checkpointProfile(args: Args, session: Session, label: string): { dir: string; snapshot: checkpoints.Snapshot } | null {
   try {
@@ -179,8 +238,16 @@ export async function runSessionTurn(
   const model = sessionModel(args, authMode, session);
   const effort = sessionEffort(args, session);
   const refresh = makeRefresh(args, session);
+  // The tree is worked on in a copy that reaches the session only when the turn is saved. An edit
+  // branches: the turns from the edited message on move to the stash instead of being dropped.
+  const tree = structuredClone(sessionTree(session));
+  if (hooks.from !== undefined) treeMod.stashFrom(tree, session.messages, hooks.from);
   const base = hooks.from === undefined ? session.messages : session.messages.slice(0, hooks.from);
   const messages: Message[] = [...base];
+  const tagTurn = () => {
+    const first = messages[base.length];
+    if (userInput !== null && first?.role === "user" && typeof first.turn !== "string") treeMod.startTurn(tree, messages, base.length);
+  };
   const slots = ram.ensureSlots(session).map((s) => ({ ...s }));
   const canvas = canvasMod.ensureCanvas(session);
   const swarm = swarmMod.ensureSwarm(session);
@@ -191,7 +258,9 @@ export async function runSessionTurn(
   const hasCanvasData = () => canvas.rev > 0 || Object.keys(canvas.nodes).length > 0 || canvas.report.length > 0;
   const hasSwarmData = () => swarm.workers.length > 0 || swarm.board.length > 0 || Boolean(swarm.goal);
   const save = async () => {
+    tagTurn();
     await saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile, {
+      tree,
       ...(slots.length || session.slots ? { slots } : {}),
       ...(cacheState ? { cache_state: cacheState } : {}),
       ...(hasCanvasData() ? { canvas } : {}),

@@ -56,7 +56,7 @@ Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token),
 | GET | `/api/options` | | `{models: [{slug, name, efforts?}], efforts: [...], error?}`: what the account offers (may be slow) |
 | GET | `/api/events` | | server-sent events (below) |
 | POST | `/api/send` | `{text}` | 202 `{ok: true}`: starts a turn |
-| POST | `/api/edit` | `{index, text}` | 202 `{ok: true}`: replaces the user message at `index` and everything after it, then runs `text` |
+| POST | `/api/edit` | `{index, text}` | 202 `{ok: true}`: branches at the user message at `index` (it and the turns after it are kept as another branch), then runs `text` |
 | GET | `/api/profile_diff` | | `{since: {created, label} \| null, files: [{path, status, diff}]}`: what `undo` would revert |
 | POST | `/api/stop` | `{}` | `{stopping: bool}`: interrupts the turn (progress is saved) |
 | POST | `/api/confirm` | `{id, allow}` | 200 or 409: answers a `confirm` event |
@@ -64,6 +64,8 @@ Errors come back as `{"error": "..."}` with status 400 (bad input), 401 (token),
 | GET | `/api/ram/payload` | | Full WYSIWYG Working Memory snapshot including the exact `payload` array sent to the model |
 | GET | `/api/ram/files?q=` | | `{files: [...]}`: workspace-relative file paths for mounting Live File Slots |
 | POST | `/api/ram` | `{action, ...}` | Direct Working Memory mutation (`mount_file`, `mount_canvas`, `refresh_canvas`, `unmount`, `toggle_slot_mute`, `toggle_slot_pin`, `upsert_note`, `mute_message`, `mute_range`, `edit_message`, `delete_message`, `promote_read`, `dedupe_reads`, `mute_bulky`, `keep_code_drop_detour`, `unmute_all`); returns updated state |
+| POST | `/api/tree/checkout` | `{id}` | the new state object: turn `id` becomes the head (the next message continues from it); other branches are kept |
+| POST | `/api/tree/pos` | `{positions}` | `{ok: true}`: UI-only card coordinates for the conversation map (`Record<turnId, {x,y} \| null>`) |
 | GET | `/api/canvas` | | `{canvas, lint}`: structured Research Canvas state and active lint issues |
 | POST | `/api/canvas/ops` | `{ops}` | Apply ordered batch of `CanvasOp` items (`add`, `update`, `evidence`, `verdict`, `resolve`, `link`, `unlink`, `merge`, `remove`, `section`, `comment`); accepts `X-Hollow-Token` (human) or scoped `X-Hollow-Canvas-Token` (worker) |
 | POST | `/api/canvas/pos` | `{positions}` | Persist UI-only card coordinates (`Record<id, {x,y} \| null>`) without bumping model rev |
@@ -81,6 +83,11 @@ prefix, empty = latest), `clear` (empty the conversation), `undo` (put the profi
 latest change; `message` says what was reverted), `feedback` (`message` lists this session's turns with
 the label implicit feedback gave each one). Commands return 409 while a turn runs.
 
+**Conversation tree.** Every turn is a node (`T1`, `T2`, …). `messages` is the active path from the root to
+`tree.head`, which is all the model sees. `tree.nodes` lists every turn: `{id, parent, active, prompt, reply,
+tools, messages, index, created_at, pos?}` (`index` is the turn's user message in `messages` when `active`).
+`/api/edit` branches: the edited turn and the ones after it stay in the tree as another branch.
+
 `/api/edit` only takes the index of a message the user wrote (`role: "user"`, not a context note the
 assistant left). If the new turn fails before the model answers, the conversation is left as it was.
 `status` in `profile_diff` is `added`, `modified` or `deleted`; `diff` is a unified diff of that file.
@@ -94,7 +101,8 @@ assistant left). If the new turn fails before the model answers, the conversatio
   "profile": "default", "profiles": ["default"], "ui": "profile",
   "auth_mode": "oauth", "confirm": false,
   "context_tokens": 1234, "context_warn": 100000,
-  "messages": [{"role": "user", "content": "hi", "index": 1},
+  "tree": {"head": "T1", "nodes": [{"id": "T1", "parent": null, "active": true, "prompt": "hi", "reply": "", "tools": 1, "messages": 3, "index": 1}]},
+  "messages": [{"role": "user", "content": "hi", "turn": "T1", "index": 1},
                {"role": "assistant", "content": null, "tool_calls": [...], "index": 2},
                {"role": "tool", "tool_call_id": "call_1", "content": "...\n[exit_code=0]", "index": 3}],
   "sessions": [{"id": "...", "updated_at": "...", "messages": 4, "preview": "first question"}],
