@@ -13,7 +13,8 @@
   "scripts": {
     "start": "node src/main.ts",
     "test": "node --test \"test/*.test.ts\"",
-    "check": "tsc -p ."
+    "check": "tsc -p .",
+    "desktop": "npm --prefix desktop start --"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
