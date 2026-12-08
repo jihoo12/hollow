@@ -1,6 +1,7 @@
 /** The built-in bash tool, and profile tools loaded from tools/*.ts. */
 
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,11 +12,13 @@ import type { Handler, Handlers, ToolArgs, ToolContext, ToolSpec } from "./types
 import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
 
-export const MAX_OUTPUT_CHARS = 20_000;
+export const MAX_OUTPUT_CHARS = 12_000;
 export const RESERVED_NAMES = new Set(["bash", "context", "task"]);
 export const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const TOOL_FILE = /^[^_.].*(?<!\.d)\.(ts|mts|js|mjs)$/;
 const KILL_GRACE_MS = 5_000;
+// Match CSI (\x1b[...X) and OSC (\x1b]...BEL/ST) terminal escape sequences.
+const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 
 export const TOOLS: ToolSpec[] = [
   {
@@ -32,15 +35,77 @@ export const TOOLS: ToolSpec[] = [
   },
 ];
 
+/** Remove terminal color/control escape sequences that waste tokens and clutter tool outputs. */
+export function stripAnsi(text: string): string {
+  return text.includes("\x1b") ? text.replace(ANSI_RE, "") : text;
+}
+
+let offloadDir: string | null = null;
+const offloadFiles: string[] = [];
+const MAX_OFFLOAD_FILES = 32;
+
+function ensureOffloadDir(): string {
+  if (!offloadDir || !fs.existsSync(offloadDir)) {
+    offloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "hollow-out-"));
+    fs.chmodSync(offloadDir, 0o700);
+    process.once("exit", () => {
+      if (!offloadDir) return;
+      try {
+        fs.rmSync(offloadDir, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    });
+  }
+  return offloadDir;
+}
+
+/** Save oversized tool output privately in a per-process 0700 temp dir with exclusive creation and bounded retention. */
+function offloadOutput(text: string): string | null {
+  try {
+    const dir = ensureOffloadDir();
+    const file = path.join(dir, `out-${Date.now()}-${crypto.randomBytes(6).toString("hex")}.txt`);
+    fs.writeFileSync(file, text, { flag: "wx", mode: 0o600 });
+    offloadFiles.push(file);
+    while (offloadFiles.length > MAX_OFFLOAD_FILES) {
+      const oldest = offloadFiles.shift();
+      if (oldest) {
+        try {
+          fs.rmSync(oldest, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return file;
+  } catch {
+    return null;
+  }
+}
+
 /** Keep the head and the tail: errors and summaries usually come last. */
-export function truncate(text: string): string {
-  if (text.length <= MAX_OUTPUT_CHARS) return text;
-  const half = MAX_OUTPUT_CHARS / 2;
+export function truncate(text: string, limit = MAX_OUTPUT_CHARS): string {
+  if (text.length <= limit) return text;
+  const half = Math.floor(limit / 2);
   let head = half;
   let tail = text.length - half;
   if (/[\uD800-\uDBFF]/.test(text[head - 1])) head--; // don't split a surrogate pair
   if (/[\uDC00-\uDFFF]/.test(text[tail])) tail++;
   return `${text.slice(0, head)}\n...[truncated ${tail - head} chars]...\n${text.slice(tail)}`;
+}
+
+/** Truncate oversized tool output while saving the full text to a private temp file for on-demand inspection. */
+export function truncateOutput(text: string, limit = MAX_OUTPUT_CHARS): string {
+  if (text.length <= limit) return text;
+  const half = Math.floor(limit / 2);
+  let head = half;
+  let tail = text.length - half;
+  if (/[\uD800-\uDBFF]/.test(text[head - 1])) head--;
+  if (/[\uDC00-\uDFFF]/.test(text[tail])) tail++;
+  const saved = offloadOutput(text);
+  const lines = text.split("\n").length;
+  const pointer = saved ? `; full ${lines}-line output saved to ${saved} (use read/search to inspect)` : "";
+  return `${text.slice(0, head)}\n...[truncated ${tail - head} chars${pointer}]...\n${text.slice(tail)}`;
 }
 
 /** Kill the command and everything it started (its own process group). */
@@ -93,7 +158,7 @@ export function runBash(command: string, timeout = 30, signal?: AbortSignal, cwd
       signal?.removeEventListener("abort", onAbort);
       child.stdout.destroy();
       if (error) return reject(error);
-      const output = truncate(Buffer.concat(chunks).toString("utf8") + note);
+      const output = truncateOutput(stripAnsi(Buffer.concat(chunks).toString("utf8")) + note);
       resolve(`${output}\n[exit_code=${forced ?? exitCode}]`.replace(/^\n+/, ""));
     };
     // Wait for the pipe to close, but not forever: a descendant may have escaped the group and hold it.
@@ -175,11 +240,11 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
     try {
       throwIfAborted(options.signal);
       const value = await untilAborted(Promise.resolve().then(() => handlers[name](args, ctx)), options.signal);
-      result = truncate(typeof value === "string" ? value : (JSON.stringify(value, jsonSafe) ?? "null"));
+      result = truncateOutput(typeof value === "string" ? value : (JSON.stringify(value, jsonSafe) ?? "null"));
     } catch (error) {
       if (error instanceof Interrupted) throw error;
       const trace = error instanceof Error ? (error.stack ?? errorText(error)) : String(error);
-      result = "[error] tool raised:\n" + truncate(trace);
+      result = "[error] tool raised:\n" + truncateOutput(trace);
     }
   }
   out.toolResult(name, result);

@@ -1,8 +1,8 @@
 /** OpenAI-compatible Chat Completions client, plus HTTP, streaming and retry helpers shared with oauth. */
 
 import { Interrupted, sleep } from "./abort.ts";
-import type { Message, TextCallback, ToolSpec } from "./types.ts";
-import { errorText } from "./types.ts";
+import type { Message, TextCallback, TokenUsage, ToolSpec } from "./types.ts";
+import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
 
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1";
@@ -173,13 +173,33 @@ export async function* sseData(lines: AsyncIterable<string>): AsyncGenerator<str
   if (data.length) yield data.join("\n");
 }
 
+/** Extract normalized token usage from OpenAI-compatible Chat Completions usage objects. */
+export function extractChatUsage(raw: unknown): TokenUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const usage: TokenUsage = {};
+  const input = typeof raw.prompt_tokens === "number" ? raw.prompt_tokens : typeof raw.input_tokens === "number" ? raw.input_tokens : undefined;
+  const output = typeof raw.completion_tokens === "number" ? raw.completion_tokens : typeof raw.output_tokens === "number" ? raw.output_tokens : undefined;
+  const promptDetails = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : isRecord(raw.input_tokens_details) ? raw.input_tokens_details : null;
+  const completionDetails = isRecord(raw.completion_tokens_details) ? raw.completion_tokens_details : isRecord(raw.output_tokens_details) ? raw.output_tokens_details : null;
+  const cached = promptDetails && typeof promptDetails.cached_tokens === "number" ? promptDetails.cached_tokens : undefined;
+  const reasoning = completionDetails && typeof completionDetails.reasoning_tokens === "number" ? completionDetails.reasoning_tokens : undefined;
+  if (input !== undefined) usage.input_tokens = input;
+  if (cached !== undefined) usage.cached_tokens = cached;
+  if (output !== undefined) usage.output_tokens = output;
+  if (reasoning !== undefined) usage.reasoning_tokens = reasoning;
+  return Object.keys(usage).length ? usage : undefined;
+}
+
 export async function parseChatStream(lines: AsyncIterable<string>, onText?: TextCallback): Promise<Message> {
   const content: string[] = [];
   const calls = new Map<number, { id: string; type: "function"; function: { name: string; arguments: string } }>();
+  let usage: TokenUsage | undefined;
   for await (const data of sseData(lines)) {
     if (data === "[DONE]") break;
     const chunk = JSON.parse(data);
     if (chunk.error) throw new Error(`Chat stream error: ${JSON.stringify(chunk.error)}`);
+    const chunkUsage = extractChatUsage(chunk.usage);
+    if (chunkUsage) usage = chunkUsage;
     for (const choice of chunk.choices ?? []) {
       const delta = choice.delta ?? {};
       if (delta.content) {
@@ -202,6 +222,7 @@ export async function parseChatStream(lines: AsyncIterable<string>, onText?: Tex
   }
   const message: Message = { role: "assistant", content: content.join("") || null };
   if (calls.size) message.tool_calls = [...calls.keys()].sort((a, b) => a - b).map((key) => calls.get(key)!);
+  if (usage) message.usage = usage;
   return message;
 }
 
@@ -227,7 +248,10 @@ export async function readChatResponse(lines: AsyncIterable<string>, onText?: Te
   const body = [first];
   for await (const line of rest) body.push(line);
   const data = JSON.parse(body.join("\n"));
-  return data.choices[0].message;
+  const message: Message = { ...data.choices[0].message };
+  const usage = extractChatUsage(data.usage);
+  if (usage) message.usage = usage;
+  return message;
 }
 
 export interface ChatOptions {
@@ -247,12 +271,15 @@ export async function callLlm(messages: Message[], options: ChatOptions): Promis
   const payload: Record<string, unknown> = { model, messages: chatMessages };
   if (tools?.length) payload.tools = tools;
   if (effort) payload.reasoning_effort = effort;
-  if (onText) payload.stream = true;
+  if (onText) {
+    payload.stream = true;
+    payload.stream_options = { include_usage: true };
+  }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const body = JSON.stringify(payload);
 
-  const send = async (): Promise<Message> => {
+  const sendPayload = async (data: Record<string, unknown>): Promise<Message> => {
+    const body = JSON.stringify(data);
     let shown = false;
     const show = (text: string) => {
       shown = true;
@@ -270,8 +297,18 @@ export async function callLlm(messages: Message[], options: ChatOptions): Promis
   };
 
   try {
-    return await withRetries(send, signal);
+    return await withRetries(() => sendPayload(payload), signal);
   } catch (error) {
+    // Some OpenAI-compatible servers reject stream_options: retry once without it.
+    if (error instanceof HttpError && error.status === 400 && payload.stream_options && /stream_options/i.test(error.body)) {
+      const { stream_options: _ignored, ...fallback } = payload;
+      try {
+        return await withRetries(() => sendPayload(fallback), signal);
+      } catch (retryError) {
+        if (retryError instanceof HttpError) throw new Error(`HTTP ${retryError.status}: ${retryError.body}`, { cause: retryError });
+        throw retryError;
+      }
+    }
     if (error instanceof HttpError) throw new Error(`HTTP ${error.status}: ${error.body}`, { cause: error });
     throw error;
   }

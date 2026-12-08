@@ -6,13 +6,20 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
+export interface TokenUsage {
+  input_tokens?: number;
+  cached_tokens?: number;
+  output_tokens?: number;
+  reasoning_tokens?: number;
+}
+
 export interface Message {
   role: string; // "system" | "user" | "assistant" | "tool"
   content?: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   reasoning_items?: unknown[]; // opaque Responses API items, sent back as they came
-  usage?: { input_tokens?: number };
+  usage?: TokenUsage;
   speaker?: string; // which delegate wrote a sub-agent message (or legacy group-chat message)
   activity?: ToolActivity[]; // what a delegated external agent's tools did while it wrote this message
   subagent?: Message[]; // on a task's tool message: what the sub-agent did, for display
@@ -97,6 +104,7 @@ export interface Args {
   sessions: boolean;
   eval: string | null; // a folder of task files
   repeat: number;
+  concurrency: number;
   login: boolean;
   logout: boolean;
   models: boolean;

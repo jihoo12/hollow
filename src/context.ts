@@ -6,7 +6,7 @@
 
 import { truncate } from "./tools.ts";
 import type { Message, ToolArgs, ToolSpec } from "./types.ts";
-import { errorText } from "./types.ts";
+import { errorText, isRecord } from "./types.ts";
 
 export const NOTE_PREFIX = "[context note written by the assistant, not the user]\n";
 export const SPEC: ToolSpec = {
@@ -18,16 +18,33 @@ export const SPEC: ToolSpec = {
       "list: index, role, size and preview of every message. show: one message in full. " +
       "set: rewrite one message's text, e.g. cut a large tool output down to what still matters. " +
       "replace: swap messages start..end (inclusive) for one note with your summary, or remove them if " +
-      "content is empty. A tool call and its output must be kept or removed together. " +
+      "content is empty. batch: apply multiple set/replace edits atomically in one call (applied high-to-low " +
+      "so indexes never shift; preferred to preserve prompt caching when pruning). " +
+      "A tool call and its output must be kept or removed together. " +
       "Index 0 (system) and the messages of your current step cannot be changed.",
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "show", "set", "replace"] },
+        action: { type: "string", enum: ["list", "show", "set", "replace", "batch"] },
         index: { type: "integer", description: "show/set: message index." },
         start: { type: "integer", description: "replace: first index." },
         end: { type: "integer", description: "replace: last index (inclusive)." },
         content: { type: "string", description: "set: new text. replace: the summary note." },
+        edits: {
+          type: "array",
+          description: "batch: list of non-overlapping set/replace operations applied atomically.",
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["set", "replace"] },
+              index: { type: "integer" },
+              start: { type: "integer" },
+              end: { type: "integer" },
+              content: { type: "string" },
+            },
+            required: ["action"],
+          },
+        },
       },
       required: ["action"],
     },
@@ -45,8 +62,26 @@ export function messageChars(message: Message): number {
   return size;
 }
 
+/** Estimate tokens with script awareness: ASCII ~4 chars/token, non-ASCII (CJK/Hangul/emoji) ~1 char/token. */
+export function estimateTextTokens(text: string): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i++) {
+    units += text.charCodeAt(i) <= 0x7f ? 1 : 4;
+  }
+  return units / 4;
+}
+
 export function estimateTokens(messages: Message[]): number {
-  return Math.floor(messages.reduce((sum, message) => sum + messageChars(message), 0) / 4);
+  let total = 0;
+  for (const message of messages) {
+    if (message.content) total += estimateTextTokens(message.content);
+    for (const call of message.tool_calls ?? []) {
+      const fn = call.function ?? {};
+      if (fn.name) total += estimateTextTokens(fn.name);
+      if (fn.arguments) total += estimateTextTokens(fn.arguments);
+    }
+  }
+  return Math.floor(total);
 }
 
 export function preview(message: Message, width = 70): string {
@@ -56,13 +91,14 @@ export function preview(message: Message, width = 70): string {
     const fn = call.function ?? {};
     parts.push(`-> ${fn.name}(${fn.arguments ?? ""})`);
   }
+  if (message.reasoning_items?.length) parts.push("[+reasoning]");
   const text = parts.join(" ").split(/\s+/).filter(Boolean).join(" ");
   const chars = Array.from(text);
   return chars.length <= width ? text : chars.slice(0, width - 1).join("") + "…";
 }
 
 export function describe(messages: Message[]): string {
-  const lines = [`${messages.length} messages, ~${number(estimateTokens(messages))} tokens (chars/4)`];
+  const lines = [`${messages.length} messages, ~${number(estimateTokens(messages))} tokens (est)`];
   messages.forEach((message, index) => {
     lines.push(
       `${String(index).padStart(4)}  ${message.role.padEnd(9)} ${number(messageChars(message)).padStart(7)}  ${preview(message)}`,
@@ -89,6 +125,40 @@ function editable(messages: Message[], index: number, limit = frozenFrom(message
   if (!(index >= 1 && index < limit)) throw new Error(`index ${index} is not editable (editable: 1..${limit - 1})`);
 }
 
+function checkRange(messages: Message[], start: number, end: number, limit?: number): void {
+  if (start > end) throw new Error("start must be <= end");
+  editable(messages, start, limit);
+  editable(messages, end, limit);
+  const span = messages.slice(start, end + 1);
+  const called = new Set(span.flatMap((message) => (message.tool_calls ?? []).map((call) => call.id)));
+  const answered = new Set(span.filter((message) => message.role === "tool").map((message) => String(message.tool_call_id)));
+  const unmatched = [...called, ...answered].filter((id) => !(called.has(id) && answered.has(id)));
+  if (unmatched.length) {
+    throw new Error(
+      "range splits a tool call from its output; widen it to include both " +
+        `(unmatched: ${[...new Set(unmatched.map(String))].sort().join(", ")})`,
+    );
+  }
+}
+
+function applySet(messages: Message[], index: number, content: string): string {
+  const before = messageChars(messages[index]);
+  // an assistant message with tool calls may have no text; drop stale reasoning_items when rewriting text
+  const { reasoning_items: _reasoning, ...rest } = messages[index];
+  const value = rest.role === "assistant" ? content || null : content;
+  messages[index] = { ...rest, content: value };
+  return `set message ${index}: ${number(before)} -> ${number(messageChars(messages[index]))} chars`;
+}
+
+function applyReplace(messages: Message[], start: number, end: number, content: string): { summary: string; verb: string; before: number } {
+  const span = messages.slice(start, end + 1);
+  const before = span.reduce((sum, message) => sum + messageChars(message), 0);
+  const note: Message[] = content.trim() ? [{ role: "user", content: NOTE_PREFIX + content }] : [];
+  messages.splice(start, end - start + 1, ...note);
+  const verb = note.length ? "replaced" : "removed";
+  return { verb, before, summary: `${verb} messages ${start}..${end} (${number(before)} chars)` };
+}
+
 /**
  * Run one context action. limit is the first index that can't be changed: by default the current step's
  * messages are frozen; between steps (context recovery) everything after the system message is editable.
@@ -113,37 +183,65 @@ export function apply(messages: Message[], args: ToolArgs, limit?: number): stri
     editable(messages, index, limit);
     const content = args.content;
     if (typeof content !== "string") throw new Error("'content' must be a string");
-    const before = messageChars(messages[index]);
-    // an assistant message with tool calls may have no text
-    const value = messages[index].role === "assistant" ? content || null : content;
-    messages[index] = { ...messages[index], content: value };
-    return `set message ${index}: ${number(before)} -> ${number(messageChars(messages[index]))} chars`;
+    return applySet(messages, index, content);
   }
   if (action === "replace") {
     const start = integer(args, "start");
     const end = integer(args, "end");
-    if (start > end) throw new Error("start must be <= end");
-    editable(messages, start, limit);
-    editable(messages, end, limit);
-    const span = messages.slice(start, end + 1);
-    const called = new Set(span.flatMap((message) => (message.tool_calls ?? []).map((call) => call.id)));
-    const answered = new Set(span.filter((message) => message.role === "tool").map((message) => String(message.tool_call_id)));
-    const unmatched = [...called, ...answered].filter((id) => !(called.has(id) && answered.has(id)));
-    if (unmatched.length) {
-      throw new Error(
-        "range splits a tool call from its output; widen it to include both " +
-          `(unmatched: ${[...new Set(unmatched.map(String))].sort().join(", ")})`,
-      );
-    }
-    const before = span.reduce((sum, message) => sum + messageChars(message), 0);
+    checkRange(messages, start, end, limit);
     const content = args.content ?? "";
     if (typeof content !== "string") throw new Error("'content' must be a string");
-    const note: Message[] = content.trim() ? [{ role: "user", content: NOTE_PREFIX + content }] : [];
-    messages.splice(start, end - start + 1, ...note);
-    const verb = note.length ? "replaced" : "removed";
+    const { summary } = applyReplace(messages, start, end, content);
     return (
-      `${verb} messages ${start}..${end} (${number(before)} chars); indexes after ${start} shifted. ` +
+      `${summary}; indexes after ${start} shifted. ` +
       `Now ${messages.length} messages, ~${number(estimateTokens(messages))} tokens.`
+    );
+  }
+  if (action === "batch") {
+    if (!Array.isArray(args.edits) || !args.edits.length) {
+      throw new Error("'edits' must be a non-empty array of set/replace operations");
+    }
+    type ParsedEdit =
+      | { action: "set"; start: number; end: number; content: string }
+      | { action: "replace"; start: number; end: number; content: string };
+    const parsed: ParsedEdit[] = [];
+    for (const raw of args.edits) {
+      if (!isRecord(raw)) throw new Error("each edit in 'edits' must be an object");
+      if (raw.action === "set") {
+        const index = integer(raw, "index");
+        editable(messages, index, limit);
+        if (typeof raw.content !== "string") throw new Error("'content' must be a string");
+        parsed.push({ action: "set", start: index, end: index, content: raw.content });
+      } else if (raw.action === "replace") {
+        const start = integer(raw, "start");
+        const end = integer(raw, "end");
+        checkRange(messages, start, end, limit);
+        const content = raw.content ?? "";
+        if (typeof content !== "string") throw new Error("'content' must be a string");
+        parsed.push({ action: "replace", start, end, content });
+      } else {
+        throw new Error(`unknown batch edit action '${String(raw.action)}' (use 'set' or 'replace')`);
+      }
+    }
+    // Check for overlapping ranges before mutating anything.
+    const ascending = [...parsed].sort((a, b) => a.start - b.start || a.end - b.end);
+    for (let i = 1; i < ascending.length; i++) {
+      if (ascending[i].start <= ascending[i - 1].end) {
+        throw new Error(
+          `overlapping batch edits: ${ascending[i - 1].start}..${ascending[i - 1].end} and ${ascending[i].start}..${ascending[i].end}`,
+        );
+      }
+    }
+    const beforeTokens = estimateTokens(messages);
+    const reports: string[] = [];
+    // Apply from highest index down so lower indexes never shift.
+    for (const edit of ascending.reverse()) {
+      if (edit.action === "set") reports.push(applySet(messages, edit.start, edit.content));
+      else reports.push(applyReplace(messages, edit.start, edit.end, edit.content).summary);
+    }
+    return (
+      `applied ${reports.length} edits (${reports.reverse().join("; ")}). ` +
+      `Now ${messages.length} messages, ~${number(beforeTokens)} -> ~${number(estimateTokens(messages))} tokens.`
     );
   }
   throw new Error(`unknown action '${String(action)}'`);

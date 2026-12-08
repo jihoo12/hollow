@@ -59,6 +59,7 @@ test("a custom chat endpoint uses the chat request, not OAuth", async (t) => {
   assert.equal(request.headers.authorization, "Bearer api-token");
   assert.deepEqual(JSON.parse(request.body), {
     model: llm.DEFAULT_MODEL, tools: [...tools.TOOLS, context.SPEC, agent.TASK_SPEC], stream: true,
+    stream_options: { include_usage: true },
     messages: [{ role: "user", content: "hi" }],
   });
 });
@@ -312,7 +313,9 @@ test("the Responses payload: instructions, flat tools, effort", () => {
   assert.deepEqual(payload.input, [{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] }]);
   assert.deepEqual(payload.tools, [{ type: "function", strict: false, ...tools.TOOLS[0].function }]);
   assert.ok(!("instructions" in oauth.responsesPayload([], "oauth-model", [])));
-  assert.deepEqual(oauth.responsesPayload([{ role: "user", content: "hi" }], "m", [], "xhigh").reasoning, { effort: "xhigh" });
+  assert.deepEqual(oauth.responsesPayload([{ role: "user", content: "hi" }], "m", [], "xhigh", "sess-1").reasoning, { effort: "xhigh" });
+  assert.equal(oauth.responsesPayload([{ role: "user", content: "hi" }], "m", [], null, "sess-1").prompt_cache_key, "sess-1");
+  assert.ok(!("prompt_cache_key" in oauth.responsesPayload([{ role: "user", content: "hi" }], "m", [])));
   assert.ok(!("reasoning" in oauth.responsesPayload([{ role: "user", content: "hi" }], "m", [])));
 });
 

@@ -47,11 +47,85 @@ export function makePrompts(args: ProfileArgs, session?: Session | null): Prompt
   return (name, vars) => profilePrompt(profileDir(args, session), name, vars);
 }
 
+const WORKSPACE_GUIDES = ["AGENTS.md", "HOLLOW.md", "CLAUDE.md", "README.md", "README.ko.md"];
+const WORKSPACE_MANIFESTS = ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile"];
+const MAX_MANIFEST_BYTES = 65_536;
+
+/** Strip control characters/newlines and bound untrusted names before embedding in metadata. */
+function cleanLabel(value: string, max = 48): string {
+  const safe = value.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+  return safe.length > max ? safe.slice(0, max - 1) + "…" : safe;
+}
+
+/** Read a small regular file safely without following symlinks or blocking on FIFOs. */
+function readSmallRegularFile(file: string, maxBytes = MAX_MANIFEST_BYTES): string | null {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** Compact, sanitized workspace snapshot for zero-turn grounding (frozen per turn to preserve prompt cache). */
+export function workspaceHint(cwd: string = process.cwd()): string {
+  const parts: string[] = [`cwd: ${cleanLabel(cwd, 160)}`];
+  try {
+    const entries = fs.readdirSync(cwd, { withFileTypes: true });
+    const names = new Set(entries.map((entry) => entry.name));
+    const guides = WORKSPACE_GUIDES.filter((file) => names.has(file));
+    if (guides.length) parts.push(`docs: ${guides.join(", ")}`);
+    const manifests = WORKSPACE_MANIFESTS.filter((file) => names.has(file));
+    if (manifests.length) parts.push(`manifests: ${manifests.join(", ")}`);
+    if (names.has("package.json")) {
+      const raw = readSmallRegularFile(path.join(cwd, "package.json"));
+      if (raw) {
+        try {
+          const pkg = JSON.parse(raw);
+          if (isRecord(pkg) && isRecord(pkg.scripts)) {
+            const scripts = Object.keys(pkg.scripts).slice(0, 10).map((key) => cleanLabel(key, 32)).filter(Boolean);
+            if (scripts.length) parts.push(`npm scripts: ${scripts.join(", ")}`);
+          }
+        } catch {
+          // ignore malformed package.json
+        }
+      }
+    }
+    const top = entries
+      .filter((entry) => !entry.name.startsWith(".") && entry.name !== "node_modules")
+      .map((entry) => cleanLabel(entry.name) + (entry.isDirectory() ? "/" : ""))
+      .filter(Boolean)
+      .sort()
+      .slice(0, 20);
+    if (top.length) parts.push(`top-level: ${top.join(", ")}`);
+  } catch {
+    // ignore inaccessible cwd
+  }
+  return parts.join(" | ");
+}
+
+const WEB_VISUALS_HINT =
+  "- **Reply with live visuals & math when they beat prose.** In `hollow --web`, fenced `widget`, `d3`, `html`, and `svg` " +
+  "blocks render live inside sandboxed frames with **D3.js v7** (`d3`) preloaded, hollow's theme CSS vars (`--bg`, `--panel`, " +
+  "`--text`, `--muted`, `--border`, `--accent`, `--accent-2`, `--ok`, `--bad`) synced to light/dark mode, and " +
+  "`hollow.compose(text)` to prefill the user's input box on click without auto-sending (`d3` blocks take pure JS using " +
+  "`root`/`#app` or full HTML). KaTeX renders `$...$` / `$$...$$` math.";
+
+export interface PromptVarOptions {
+  web?: boolean;
+  cwd?: string;
+  workspace?: string;
+}
+
 /** The values PROMPT.md can use. */
-export function promptVars(profile: string, profilesDir: string, errors: string[]): Record<string, string> {
+export function promptVars(
+  profile: string, profilesDir: string, errors: string[], options: PromptVarOptions = {},
+): Record<string, string> {
   const available = listDelegatesFrom(readConfig(profile).config)
     .filter((item) => item.available)
     .map((item) => (item.model ? `${item.name} (${item.model})` : item.name));
+  const cwd = options.cwd ?? process.cwd();
   return {
     profile: path.basename(profile),
     profile_dir: profile,
@@ -61,6 +135,9 @@ export function promptVars(profile: string, profilesDir: string, errors: string[
     evals_readme: path.join(path.dirname(CORE_DIR), "evals", "README.md"),
     node_version: process.versions.node,
     delegates: available.length ? available.join(", ") : "none installed",
+    cwd,
+    workspace: options.workspace ?? workspaceHint(cwd),
+    web_hint: options.web ? WEB_VISUALS_HINT : "",
     profile_errors: errors.length ? "Fix these profile errors:\n" + errors.map((error) => `- ${error}`).join("\n") : "",
   };
 }
@@ -177,27 +254,33 @@ async function profileErrors(profile: string): Promise<string[]> {
   return configError ? [...errors, configError] : errors;
 }
 
-export async function loadSystemPrompt(args: Args, session?: Session | null, errors?: string[]): Promise<string> {
+export async function loadSystemPrompt(
+  args: Args, session?: Session | null, errors?: string[], options: { cwd?: string; workspace?: string } = {},
+): Promise<string> {
   if (args.system !== null) return args.system;
   const profile = profileDir(args, session);
   const promptFile = args.promptFile ? expandHome(args.promptFile) : path.join(profile, "PROMPT.md");
   const template = args.promptFile || isFile(promptFile) ? fs.readFileSync(promptFile, "utf8") : "";
   const problems = errors ?? (await profileErrors(profile));
-  const vars = promptVars(profile, path.resolve(args.profilesDir), problems);
-  let prompt = renderTemplate(template, vars);
+  const vars = promptVars(profile, path.resolve(args.profilesDir), problems, {
+    web: args.web, cwd: options.cwd, workspace: options.workspace,
+  });
+  let prompt = renderTemplate(template, vars).replace(/\n{3,}/g, "\n\n");
   // errors must reach the model even when PROMPT.md has no place for them
   if (problems.length && !/\{\{\s*profile_errors\s*\}\}/.test(template)) prompt += "\n\n" + vars.profile_errors;
   return prompt.trim();
 }
 
 /** Reload the system prompt and tools before each step, so the agent's own edits apply right away. */
-export function makeRefresh(args: Args, session: Session): Refresh {
+export function makeRefresh(args: Args, session: Session, cwd?: string, frozenWorkspace?: string): Refresh {
   const profile = profileDir(args, session);
+  // Freeze the workspace snapshot for the turn so file edits don't churn the system prompt and break prompt caching.
+  const workspace = frozenWorkspace ?? workspaceHint(cwd);
   return async () => {
     const { specs, handlers, errors } = await loadTools(profile);
     const configError = readConfig(profile).error;
     if (configError) errors.push(configError);
-    return { system: await loadSystemPrompt(args, session, errors), specs, handlers };
+    return { system: await loadSystemPrompt(args, session, errors, { cwd, workspace }), specs, handlers };
   };
 }
 

@@ -75,14 +75,14 @@ profiles/
   default/
     PROMPT.md        # system prompt
     prompts/*.md     # everything else the harness says to a model (see below)
-    config.json      # optional: {"model": "...", "effort": "...", "context_warn": 100000}
-    tools/*.ts       # tools: read, write, edit ship with default; the AI adds its own
+    config.json      # optional: {"model": "...", "effort": "...", "context_warn": 100000, "subagent": {"model": "...", "effort": "..."}}
+    tools/*.ts       # tools: read, write, edit, search ship with default; the AI adds its own
     ui/              # optional: the AI's own web UI (served by --web instead of the built-in page)
 ```
 
-- **Every word the harness says to a model is in the profile.** The system prompt is the profile's `PROMPT.md` and nothing else; the harness only fills in `{{placeholders}}` (`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `delegates`, `profile_errors`). The other texts are in `prompts/`: `subagent.md` (added to a `task` sub-agent's system prompt), `delegate.md` (prepended when delegating a `task` to `claude` or `agy`; `{{name}}`, `{{mode}}`), `recovery.md` (when the context overflows; `{{index}}`), `context-warn.md` (the pruning reminder; `{{tokens}}`) and `max-steps.md` (wrap-up prompt at the step limit; `{{max_steps}}`). A missing file means nothing is said. Tool descriptions (`bash`, `context`, `task`) stay in the code, as part of each tool's definition.
+- **Every word the harness says to a model is in the profile.** The system prompt is the profile's `PROMPT.md` and nothing else; the harness only fills in `{{placeholders}}` (`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `delegates`, `cwd`, `workspace`, `web_hint`, `profile_errors`). `workspace` is frozen per turn so prompt caching stays intact, and `web_hint` is injected only in `--web` mode. The other texts are in `prompts/`: `subagent.md` (added to a `task` sub-agent's system prompt), `delegate.md` (prepended when delegating a `task` to `claude` or `agy`; `{{name}}`, `{{mode}}`), `recovery.md` (when the context overflows; `{{index}}`), `context-warn.md` (the pruning reminder; `{{tokens}}`) and `max-steps.md` (wrap-up prompt at the step limit; `{{max_steps}}`). A missing file means nothing is said. Tool descriptions (`bash`, `context`, `task`) stay in the code, as part of each tool's definition.
 - A tool file exports `SPEC = {name, description, parameters}` and `run(args, ctx)`, which returns a string or a Promise of one. `ctx` is `{signal, cwd, timeout, log}`: `signal` aborts when the user presses Stop or Ctrl+C (the harness stops waiting even if the tool ignores it), and `log(text)` shows progress to the user without sending it to the model. Files are TypeScript with types stripped, so syntax that needs compiling (enums, namespaces) is reported as an error; `.js` and `.mjs` work too. A tool is imported again whenever its file changes, so a tool the AI writes is usable within the same turn. Files starting with `_` are ignored.
-- The bundled `default` profile comes with `read` (line-numbered, with offset/limit), `write` and `edit` (exact text replacement that refuses ambiguous matches) tools, since editing files through heredocs and `sed` goes wrong often. They are ordinary profile tools, so the AI can change them, and a profile created from scratch doesn't have them. A missing `default` profile starts as a copy of the bundled one.
+- The bundled `default` profile comes with `read` (line-numbered, offset/limit, default 400 lines), `write`, `edit` (single or atomic multi-edit `edits[]`, with closest-match line hints on failure), and `search` (token-budgeted `grep`, `files`, and `outline` symbol maps). They are ordinary profile tools, so the AI can change them, and a profile created from scratch doesn't have them. A missing `default` profile starts as a copy of the bundled one. Consecutive read-only independent calls (`read`, `search`, and `task` with `readonly: true`) within one step run in parallel (when `--confirm` is off).
 - If a tool or `config.json` has an error, it is shown in the system prompt so the AI can fix it. The harness keeps running.
 - Model/effort precedence: `-m`/`--effort` > profile `config.json` > environment variables > saved session > defaults.
 - **Checkpoints:** the profile's files are saved before every turn (in `<profiles>/.snapshots/`, only when something changed). After a turn that changed them, hollow lists what changed, `/diff` shows unified diffs, and `/undo` puts the profile back to the newest saved state that differs from now (repeat it to go further back). Profiles also live in git, so `git diff` works too.
@@ -101,10 +101,10 @@ Whether a change to a profile made it better is a question to measure. `--eval D
 
 ```bash
 hollow --eval evals                                  # the active profile
-hollow --eval evals --profile default,research --repeat 3
+hollow --eval evals --profile default,research --repeat 3 --concurrency 4
 ```
 
-A task file is a Markdown file with a `setup` (optional) and a `check` command, then the prompt (see [`evals/README.md`](evals/README.md)). Each run starts in a fresh temporary folder: `setup` prepares it, the agent works in it, and `check` decides (exit 0 = passed). The summary shows passes, average steps, tool calls, input tokens and seconds per profile, and a task-by-profile table; the full results are saved under `.hollow/evals/`. The exit status is 0 only if every run passed. The system prompt tells the AI about `--eval`, so it can check its own changes.
+A task file is a Markdown file with a `setup` (optional) and a `check` command, then the prompt (see [`evals/README.md`](evals/README.md)). Each run starts in a fresh temporary folder: `setup` prepares it, the agent works in it, and `check` decides (exit 0 = passed). Use `--concurrency` (`-j`, `HOLLOW_EVAL_CONCURRENCY`) to run jobs in parallel. The summary shows passes, average steps, tool calls, input tokens, cache hit rate (`cache%`), output tokens and seconds per profile, and a task-by-profile table; full results (including detailed token usage and per-step tool traces) are saved under `.hollow/evals/`. The exit status is 0 only if every run passed. The system prompt tells the AI about `--eval`, so it can check its own changes.
 
 ### The AI's own UI
 
@@ -130,12 +130,13 @@ hollow always owns the conversation end-to-end. If the `claude` (Claude Code) or
 
 The harness never trims or summarizes the conversation on its own. Instead it gives the model a built-in `context` tool and leaves context management to it.
 
-- `list`: each message's index, role, size and preview, plus an estimated total token count
+- `list`: each message's index, role, size and preview, plus a script-aware estimated total token count
 - `show`: one message in full
 - `set`: rewrite one message (e.g. cut a large tool output down to what still matters)
 - `replace`: swap a contiguous range of messages for one summary note, or remove it if no content is given
+- `batch`: apply multiple non-overlapping `set`/`replace` edits atomically from highest index to lowest (prevents index shifts and preserves prompt caching)
 
-There is also a `task` tool: the model hands a self-contained job (a broad search, a question about the code, a well-specified change) to a sub-agent that starts with an empty context and has the same tools except `task`. Only the sub-agent's final report comes back into the conversation, but you watch the sub-agent work: in the web UI its text and tool calls stream inside the `task` call (open while it runs), and its work is saved with the session so it is there after a reload; the terminal shows it between `┌─ task:` and `└─ task done`. Sub-agents claude starts with its own Task tool are shown the same way. `--confirm` and Stop apply to them too.
+There is also a `task` tool: the model hands a self-contained job (a broad search, a question about the code, a well-specified change) to a sub-agent that starts with an empty context and has the same tools except `task`. Multiple `readonly: true` `task` calls in one step run in parallel (write-capable tasks run sequentially to prevent workspace races), and `hollow` sub-agents support per-call `effort` and `config.json` `"subagent": {"model", "effort"}` routing. Only the sub-agent's final report comes back into the conversation, but you watch the sub-agent work: in the web UI its text and tool calls stream inside the `task` call (open while it runs), and its work is saved with the session so it is there after a reload; the terminal shows it between `┌─ task:` and `└─ task done`. Sub-agents claude starts with its own Task tool are shown the same way. `--confirm` and Stop apply to them too.
 
 The system message and the current step's messages are frozen, and a tool call and its output must be kept or removed together, so no edit can produce a history the API would reject. When the context exceeds `--context-warn` (`HOLLOW_CONTEXT_WARN`, or `"context_warn"` in the profile's `config.json`; default 100000 tokens, `0` turns it off), a one-line reminder to prune is appended to tool output. The system prompt is left untouched, so prompt caching keeps working. `/context` in the REPL shows you the same listing.
 
@@ -178,7 +179,7 @@ The server listens on 127.0.0.1 only (port 8765 by default, `--port` or `HOLLOW_
 
 ## Tool execution and reliability
 
-`--confirm` asks before each `bash` command. `--timeout` defaults to 30 seconds per command; on timeout, background processes the command started are killed too. Commands get an empty stdin, stderr is merged into stdout in order, and long output keeps its head and tail with the middle cut. `--max-steps` defaults to `0` (unlimited) for normal turns, and `50` for unattended `--eval` runs (set `--max-steps N` or `"max_steps"` in `config.json` to cap a turn; hitting the cap saves a wrap-up summary and can be resumed with `/continue`).
+`--confirm` asks before each `bash` command. `--timeout` defaults to 30 seconds per command; on timeout, background processes the command started are killed too. Commands get an empty stdin, stderr is merged into stdout in order, ANSI escape codes are stripped, and oversized output keeps its head and tail while offloading the full text to a private (`0600`) temp file so the model can inspect the omitted middle with `read`/`search`. `--max-steps` defaults to `0` (unlimited) for normal turns, and `50` for unattended `--eval` runs (set `--max-steps N` or `"max_steps"` in `config.json` to cap a turn; hitting the cap saves a wrap-up summary and can be resumed with `/continue`).
 
 Model output is streamed as it arrives. 429, 5xx and network errors are retried with backoff, up to 4 attempts (never once output has started), and a server that stays silent for 2 minutes counts as a network error. If a turn is stopped by Ctrl+C, an error or the step limit, the progress so far is saved (tool calls that never ran are marked as interrupted) and you return to the REPL; say "continue" to pick up. A turn in which the model never answered is not saved.
 

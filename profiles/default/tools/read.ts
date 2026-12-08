@@ -5,20 +5,21 @@ import { resolvePath } from "./_paths.ts";
 export const SPEC = {
   name: "read",
   description:
-    "Read a text file with line numbers (or list a directory). Use offset/limit for long files. " +
-    "Read a file before you edit it.",
+    "Read a text file with line numbers (or list a directory). Defaults to 400 lines so large files don't " +
+    "bloat context; use offset/limit or search(mode='outline') first on long files. Read a file before you edit it.",
   parameters: {
     type: "object",
     properties: {
       path: { type: "string", description: "File or directory, absolute or relative to the working folder." },
       offset: { type: "integer", description: "First line to show, counted from 1 (default 1)." },
-      limit: { type: "integer", description: "Most lines to show (default 2000)." },
+      limit: { type: "integer", description: "Most lines to show (default 400)." },
     },
     required: ["path"],
   },
 };
 
 const MAX_LINE = 2000;
+const DEFAULT_LIMIT = 400;
 
 export function run(args: { path: string; offset?: number; limit?: number }, ctx: { cwd: string }): string {
   const file = resolvePath(args.path, ctx.cwd);
@@ -33,7 +34,7 @@ export function run(args: { path: string; offset?: number; limit?: number }, ctx
   if (!text) return "(empty file)";
   const lines = text.replace(/\n$/, "").split("\n");
   const start = Math.max(1, Math.floor(args.offset ?? 1));
-  const limit = Math.max(1, Math.floor(args.limit ?? 2000));
+  const limit = Math.max(1, Math.floor(args.limit ?? DEFAULT_LIMIT));
   if (start > lines.length) return `[the file has ${lines.length} lines; offset ${start} is past the end]`;
   const shown = lines.slice(start - 1, start - 1 + limit).map((line, index) => {
     const body = line.length > MAX_LINE ? line.slice(0, MAX_LINE) + "…[line cut]" : line;

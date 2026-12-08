@@ -138,7 +138,7 @@ test("task: a sub-agent with a fresh context reports back; its tool calls are sh
   assert.deepEqual(messages[3].subagent!.map((m) => m.role), ["assistant", "tool", "assistant"]);
   assert.equal(messages[3].subagent![2].content, "Report: found-it");
   assert.ok(agent.modelView(messages).every((m) => !("subagent" in m)));
-  assert.deepEqual(stats, { steps: 4, toolCalls: 2, inputTokens: 0 });
+  assert.deepEqual(stats, { steps: 4, toolCalls: 2, inputTokens: 0, cachedTokens: 0, outputTokens: 0, reasoningTokens: 0 });
 });
 
 test("task: a failing sub-agent is reported, an interrupt stops everything", async (t) => {
@@ -431,4 +431,187 @@ test("context: footer warns when the context is large, in the profile's words", 
   assert.match(agent.contextFooter(messages, 5000, 1000, prompt), /~5,000 tokens/);
   assert.equal(agent.contextFooter(messages, 5000, 0, prompt), "");
   assert.equal(agent.contextFooter(messages, 5000, 1000), ""); // no prompts/context-warn.md: nothing is added
+});
+
+test("context: script-aware token estimation and batch edits applied high-to-low", () => {
+  assert.equal(context.estimateTokens([{ role: "user", content: "abcd".repeat(100) }]), 100);
+  // Korean characters should not be underestimated by 4x
+  assert.equal(context.estimateTokens([{ role: "user", content: "한글".repeat(100) }]), 200);
+
+  const messages: Message[] = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "q1" },
+    { role: "assistant", content: null, tool_calls: [toolCall("a", "cat 1")], reasoning_items: [{ type: "reasoning" }] },
+    { role: "tool", tool_call_id: "a", content: "1".repeat(2000) },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "q2" },
+    { role: "assistant", content: null, tool_calls: [toolCall("b", "cat 2")] },
+    { role: "tool", tool_call_id: "b", content: "2".repeat(2000) },
+    { role: "assistant", content: null, tool_calls: [toolCall("ctx")] }, // current step (frozen)
+  ];
+  assert.match(context.describe(messages), /\[\+reasoning\]/);
+  const res = context.apply(messages, {
+    action: "batch",
+    edits: [
+      { action: "replace", start: 1, end: 4, content: "did q1" },
+      { action: "set", index: 7, content: "short 2" },
+    ],
+  });
+  assert.match(res, /applied 2 edits/);
+  assert.equal(messages.length, 6);
+  assert.ok(messages[1].content!.startsWith(context.NOTE_PREFIX));
+  assert.equal(messages[4].content, "short 2");
+
+  // Overlapping batch edits must fail atomically without mutating messages
+  const before = JSON.stringify(messages);
+  assert.throws(
+    () => context.apply(messages, {
+      action: "batch",
+      edits: [
+        { action: "set", index: 1, content: "x" },
+        { action: "replace", start: 1, end: 2, content: "y" },
+      ],
+    }),
+    /overlapping/,
+  );
+  assert.equal(JSON.stringify(messages), before);
+});
+
+test("parallel tool calls run concurrently and keep exact result order and isolated subagent logs", async (t) => {
+  const started: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let active = 0;
+  let maxActive = 0;
+
+  fakeChat(
+    t,
+    {
+      tool_calls: [
+        { id: "r1", type: "function", function: { name: "read", arguments: '{"path":"a"}' } },
+        { id: "r2", type: "function", function: { name: "read", arguments: '{"path":"b"}' } },
+      ],
+    },
+    { content: "merged" },
+  );
+  const readSpec = { type: "function" as const, function: { name: "read", description: "read", parameters: { type: "object" } } };
+  const messages: Message[] = [{ role: "system", content: "sys" }];
+  await capture(() =>
+    agent.runTurn(messages, "read both", {
+      ...opts,
+      refresh: async () => ({
+        system: "sys",
+        specs: [...tools.TOOLS, readSpec],
+        handlers: {
+          read: async (args) => {
+            const p = String(args.path);
+            started.push(p);
+            active++;
+            maxActive = Math.max(maxActive, active);
+            if (started.length === 2) release();
+            await gate;
+            if (p === "a") await new Promise((resolve) => setTimeout(resolve, 20)); // finish out-of-order
+            active--;
+            return `content:${p}`;
+          },
+        },
+      }),
+    }),
+  );
+  assert.equal(maxActive, 2);
+  assert.equal(messages[3].tool_call_id, "r1");
+  assert.equal(messages[3].content, "content:a");
+  assert.equal(messages[4].tool_call_id, "r2");
+  assert.equal(messages[4].content, "content:b");
+});
+
+test("task routes effort and subagent model/effort overrides, running readonly tasks in parallel and write tasks sequentially", async (t) => {
+  const seen: { model: string; effort: string | null | undefined }[] = [];
+  let activeWrite = 0;
+  let maxWrite = 0;
+  fakeChat(t, async (messages, options) => {
+    seen.push({ model: options.model, effort: options.effort });
+    if (messages[0].content!.includes("You are a sub-agent")) {
+      const isReadonly = messages[0].content!.includes("Read-only task");
+      if (!isReadonly) {
+        activeWrite++;
+        maxWrite = Math.max(maxWrite, activeWrite);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        activeWrite--;
+      }
+      return { content: isReadonly ? "readonly ok" : "write ok" };
+    }
+    if (messages.at(-1)!.role === "user") {
+      return {
+        tool_calls: [
+          { id: "t1", type: "function", function: { name: "task", arguments: JSON.stringify({ prompt: "fast lookup", effort: "low", readonly: true }) } },
+          { id: "t2", type: "function", function: { name: "task", arguments: JSON.stringify({ prompt: "edit a" }) } },
+          { id: "t3", type: "function", function: { name: "task", arguments: JSON.stringify({ prompt: "edit b" }) } },
+        ],
+      };
+    }
+    return { content: "done" };
+  });
+  const messages: Message[] = [{ role: "system", content: "sys" }];
+  await capture(() =>
+    agent.runTurn(messages, "go", {
+      ...opts,
+      model: "main-model",
+      effort: "high",
+      subagentModel: "fast-model",
+      subagentEffort: "medium",
+    }),
+  );
+  assert.equal(maxWrite, 1); // write-capable tasks stay serialized
+  assert.deepEqual(seen[0], { model: "main-model", effort: "high" });
+  assert.deepEqual(seen[1], { model: "fast-model", effort: "low" });
+  assert.deepEqual(seen[2], { model: "fast-model", effort: "medium" });
+  assert.deepEqual(seen[3], { model: "fast-model", effort: "medium" });
+  assert.equal(messages[3].subagent?.at(-1)?.content, "readonly ok");
+  assert.equal(messages[4].subagent?.at(-1)?.content, "write ok");
+  assert.equal(messages[5].subagent?.at(-1)?.content, "write ok");
+});
+
+test("bash strips ANSI escape codes and offloads oversized output to a private temp file", async () => {
+  const colored = await tools.runBash(`printf '\\033[31mred\\033[0m plain\\n'`);
+  assert.equal(colored, "red plain\n\n[exit_code=0]");
+
+  const huge = await tools.runBash(`python3 -c 'print("line\\n" * 5000)' 2>/dev/null || seq 1 5000`);
+  assert.match(huge, /\.\.\.\[truncated \d+ chars; full \d+-line output saved to (.+\.txt) \(use read\/search to inspect\)\]\.\.\./);
+  const file = /saved to (.+\.txt)/.exec(huge)![1];
+  const fs = await import("node:fs");
+  assert.ok(fs.existsSync(file));
+  assert.ok(fs.readFileSync(file, "utf8").length > tools.MAX_OUTPUT_CHARS);
+  fs.rmSync(file, { force: true });
+});
+
+test("chat stream parses usage and retries without stream_options on 400", async (t) => {
+  const chunks = [
+    { choices: [{ delta: { content: "hi" } }] },
+    {
+      choices: [],
+      usage: {
+        prompt_tokens: 500,
+        completion_tokens: 40,
+        prompt_tokens_details: { cached_tokens: 300 },
+        completion_tokens_details: { reasoning_tokens: 15 },
+      },
+    },
+  ];
+  const stream = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
+  const msg = await llm.readChatResponse(linesOf(stream), () => {});
+  assert.deepEqual(msg.usage, { input_tokens: 500, cached_tokens: 300, output_tokens: 40, reasoning_tokens: 15 });
+
+  const server = await fakeServer(
+    t,
+    { status: 400, body: "unknown parameter: stream_options" },
+    { body: chatJson("fallback ok") },
+  );
+  const reply = await llm.callLlm([{ role: "user", content: "hi" }], {
+    baseUrl: server.url, apiKey: "k", model: "m", onText: () => {},
+  });
+  assert.equal(reply.content, "fallback ok");
+  assert.equal(server.requests.length, 2);
+  assert.ok("stream_options" in JSON.parse(server.requests[0].body));
+  assert.ok(!("stream_options" in JSON.parse(server.requests[1].body)));
 });

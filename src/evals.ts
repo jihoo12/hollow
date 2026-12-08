@@ -15,10 +15,10 @@ import * as agent from "./agent.ts";
 import * as llm from "./llm.ts";
 import type * as oauth from "./oauth.ts";
 import { loadSystemPrompt, makePrompts, makeRefresh, PROFILE_NAME } from "./profiles.ts";
-import { authModeOf, contextWarn, sessionEffort, sessionMaxSteps, sessionModel } from "./sessions.ts";
+import { authModeOf, contextWarn, sessionEffort, sessionMaxSteps, sessionModel, sessionSubagentConfig } from "./sessions.ts";
 import { newSession, writeJson } from "./storage.ts";
 import { runBash } from "./tools.ts";
-import type { Args } from "./types.ts";
+import type { Args, Message } from "./types.ts";
 import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 
@@ -32,6 +32,17 @@ export interface Task {
   setup: string;
 }
 
+export interface TraceTool {
+  name: string;
+  preview: string;
+  error?: boolean;
+}
+
+export interface TraceStep {
+  step: number;
+  tools: TraceTool[];
+}
+
 export interface Result {
   profile: string;
   task: string;
@@ -40,10 +51,41 @@ export interface Result {
   steps: number;
   tool_calls: number;
   input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
   seconds: number;
   answer: string;
   check_output: string;
+  trace: TraceStep[];
   error?: string;
+}
+
+/** Extract a compact tool-call trace from a run's messages so failures and token waste can be diagnosed. */
+export function buildTrace(messages: Message[]): TraceStep[] {
+  const byId = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role === "tool" && message.tool_call_id) {
+      byId.set(message.tool_call_id, String(message.content ?? ""));
+    }
+  }
+  const trace: TraceStep[] = [];
+  let step = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    step++;
+    if (!message.tool_calls?.length) continue;
+    const tools: TraceTool[] = message.tool_calls.map((call) => {
+      const name = call.function?.name ?? "";
+      const rawArgs = (call.function?.arguments ?? "").replace(/\s+/g, " ").trim();
+      const preview = rawArgs.length > 100 ? rawArgs.slice(0, 99) + "…" : rawArgs;
+      const output = byId.get(call.id) ?? "";
+      const failed = output.startsWith("[error]") || /\[exit_code=(?!0\])/.test(output);
+      return failed ? { name, preview, error: true } : { name, preview };
+    });
+    trace.push({ step, tools });
+  }
+  return trace;
 }
 
 /** Parse "---\nkey: value\n  more of value\n---\nprompt". */
@@ -78,17 +120,28 @@ export function loadTasks(dir: string): Task[] {
 
 const exitCode = (output: string) => Number(/\[exit_code=(-?\d+)\]$/.exec(output)?.[1] ?? NaN);
 
-/** The turn's output is not shown during an eval, only harness notices. */
+/** The turn's output is not shown during an eval; only harness notices print, while tool traces are recorded live. */
 class Quiet implements ui.Frontend {
   label: string;
+  tools: TraceTool[] = [];
+  private open: TraceTool[] = [];
   constructor(label: string) {
     this.label = label;
   }
   text(): void {}
   textEnd(): void {}
   message(): void {}
-  toolCall(): void {}
-  toolResult(): void {}
+  toolCall(name: string, detail: string): void {
+    const clean = detail.replace(/\s+/g, " ").trim();
+    const item: TraceTool = { name, preview: clean.length > 100 ? clean.slice(0, 99) + "…" : clean };
+    this.tools.push(item);
+    this.open.push(item);
+  }
+  toolResult(name: string, result: string): void {
+    const idx = this.open.findIndex((candidate) => candidate.name === name);
+    const item = idx >= 0 ? this.open.splice(idx, 1)[0] : this.open.shift();
+    if (item && (result.startsWith("[error]") || /\[exit_code=(?!0\])/.test(result))) item.error = true;
+  }
   async confirm(): Promise<boolean> {
     return true;
   }
@@ -106,7 +159,20 @@ async function runOne(
   session.profile = profile;
   const stats = agent.newStats();
   const result: Result = {
-    profile, task: task.name, run, passed: false, steps: 0, tool_calls: 0, input_tokens: 0, seconds: 0, answer: "", check_output: "",
+    profile,
+    task: task.name,
+    run,
+    passed: false,
+    steps: 0,
+    tool_calls: 0,
+    input_tokens: 0,
+    cached_tokens: 0,
+    output_tokens: 0,
+    reasoning_tokens: 0,
+    seconds: 0,
+    answer: "",
+    check_output: "",
+    trace: [],
   };
   const work = fs.mkdtempSync(path.join(os.tmpdir(), `hollow-eval-${task.name.replace(/[^\w-]/g, "")}-`));
   const started = performance.now();
@@ -115,18 +181,25 @@ async function runOne(
       const output = await runBash(task.setup, SETUP_TIMEOUT, signal, work);
       if (exitCode(output) !== 0) throw new Error(`setup failed: ${output.slice(-500)}`);
     }
-    const messages = agent.buildInitialMessages(await loadSystemPrompt(profileArgs, session));
+    const subagent = sessionSubagentConfig(profileArgs, session);
+    // Keep eval system prompts cache-stable across repeated runs (avoid embedding random mkdtemp paths).
+    const evalWorkspace = `eval task: ${task.name}`;
+    const messages = agent.buildInitialMessages(await loadSystemPrompt(profileArgs, session, undefined, { cwd: work, workspace: evalWorkspace }));
+    const recorder = new Quiet(`${profile}/${task.name}`);
     try {
-      await ui.use(new Quiet(`${profile}/${task.name}`), () =>
+      await ui.use(recorder, () =>
         agent.runTurn(messages, task.prompt, {
           baseUrl: args.baseUrl || llm.DEFAULT_BASE_URL,
           apiKey: args.apiKey,
           model: sessionModel(profileArgs, authMode, session),
           effort: sessionEffort(profileArgs, session),
+          promptCacheKey: `eval-${profile}-${task.name}`,
+          subagentModel: subagent.model,
+          subagentEffort: subagent.effort,
           maxSteps: sessionMaxSteps(profileArgs, session, DEFAULT_EVAL_MAX_STEPS),
           timeout: args.timeout,
           credentials,
-          refresh: makeRefresh(profileArgs, session),
+          refresh: makeRefresh(profileArgs, session, work, evalWorkspace),
           prompt: makePrompts(profileArgs, session),
           contextWarn: contextWarn(profileArgs, session),
           signal,
@@ -140,6 +213,13 @@ async function runOne(
     }
     const last = messages.at(-1);
     result.answer = last?.role === "assistant" ? String(last.content ?? "") : "";
+    const fromHistory = buildTrace(messages);
+    // Prefer message trace when intact; fall back to live-recorded tool trace if context compaction removed calls.
+    const historyToolCount = fromHistory.reduce((sum, step) => sum + step.tools.length, 0);
+    result.trace =
+      recorder.tools.length > historyToolCount
+        ? [{ step: 1, tools: recorder.tools }]
+        : fromHistory;
     const output = await runBash(task.check, SETUP_TIMEOUT, signal, work);
     result.check_output = output.slice(-1000);
     result.passed = exitCode(output) === 0;
@@ -153,6 +233,9 @@ async function runOne(
   result.steps = stats.steps;
   result.tool_calls = stats.toolCalls;
   result.input_tokens = stats.inputTokens;
+  result.cached_tokens = stats.cachedTokens;
+  result.output_tokens = stats.outputTokens;
+  result.reasoning_tokens = stats.reasoningTokens;
   return result;
 }
 
@@ -163,15 +246,21 @@ function table(rows: string[][]): string {
 
 export function summarize(results: Result[], profiles: string[], tasks: Task[]): string {
   const average = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0);
-  const header = ["profile", "passed", "avg steps", "avg tools", "avg tokens", "avg sec"];
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const header = ["profile", "passed", "avg steps", "avg tools", "avg in", "cache%", "avg out", "avg sec"];
   const rows = profiles.map((profile) => {
     const mine = results.filter((result) => result.profile === profile);
+    const totalIn = sum(mine.map((result) => result.input_tokens));
+    const totalCached = sum(mine.map((result) => result.cached_tokens));
+    const cachePct = totalIn > 0 ? `${Math.round((totalCached / totalIn) * 100)}%` : "-";
     return [
       profile,
       `${mine.filter((result) => result.passed).length}/${mine.length}`,
       average(mine.map((result) => result.steps)).toFixed(1),
       average(mine.map((result) => result.tool_calls)).toFixed(1),
       Math.round(average(mine.map((result) => result.input_tokens))).toLocaleString("en-US"),
+      cachePct,
+      Math.round(average(mine.map((result) => result.output_tokens))).toLocaleString("en-US"),
       average(mine.map((result) => result.seconds)).toFixed(1),
     ];
   });
@@ -194,30 +283,51 @@ export async function runEvals(args: Args, credentials: oauth.Credentials | null
     if (!fs.existsSync(path.join(args.profilesDir, name)) && name !== "default") throw new Error(`Profile '${name}' not found.`);
   }
   const repeat = Math.max(1, args.repeat);
+  const concurrency = Math.max(1, args.concurrency || 1);
+  const jobs: { task: Task; profile: string; run: number }[] = [];
+  for (const task of tasks) {
+    for (const profile of profiles) {
+      for (let run = 1; run <= repeat; run++) jobs.push({ task, profile, run });
+    }
+  }
   const controller = new AbortController();
   const onSigint = () => (controller.signal.aborted ? process.exit(130) : interrupt(controller));
   process.on("SIGINT", onSigint);
-  const results: Result[] = [];
+  const results: (Result | undefined)[] = new Array(jobs.length);
+  let next = 0;
   try {
-    ui.eprint(`eval: ${tasks.length} tasks x ${profiles.length} profiles x ${repeat} runs from ${dir}`);
-    for (const task of tasks) {
-      for (const profile of profiles) {
-        for (let run = 1; run <= repeat; run++) {
-          const result = await runOne(args, credentials, profile, task, run, controller.signal);
-          results.push(result);
-          const verdict = result.passed ? "PASS" : "FAIL";
-          const why = result.error ? `: ${result.error.split("\n")[0].slice(0, 120)}` : "";
-          ui.eprint(`${verdict}  ${profile}  ${task.name}${repeat > 1 ? ` #${run}` : ""}  (${result.steps} steps, ${result.seconds}s)${why}`);
-        }
+    const parallel = concurrency > 1 ? `, concurrency=${Math.min(concurrency, jobs.length)}` : "";
+    ui.eprint(`eval: ${tasks.length} tasks x ${profiles.length} profiles x ${repeat} runs${parallel} from ${dir}`);
+    const worker = async () => {
+      while (!controller.signal.aborted) {
+        const index = next++;
+        if (index >= jobs.length) break;
+        const { task, profile, run } = jobs[index];
+        const result = await runOne(args, credentials, profile, task, run, controller.signal);
+        results[index] = result;
+        const verdict = result.passed ? "PASS" : "FAIL";
+        const why = result.error ? `: ${result.error.split("\n")[0].slice(0, 120)}` : "";
+        ui.eprint(`${verdict}  ${profile}  ${task.name}${repeat > 1 ? ` #${run}` : ""}  (${result.steps} steps, ${result.seconds}s)${why}`);
+      }
+    };
+    const workers = Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker());
+    const outcomes = await Promise.allSettled(workers);
+    let fatal: unknown = null;
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected" && (fatal === null || isInterrupt(outcome.reason))) {
+        fatal = outcome.reason;
       }
     }
+    if (fatal !== null) throw fatal;
   } finally {
     process.off("SIGINT", onSigint);
-    if (results.length) {
+    const finished = results.filter((result): result is Result => result !== undefined);
+    if (finished.length) {
       const file = path.resolve(".hollow", "evals", `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-      writeJson(file, { dir, profiles, repeat, results });
-      ui.print(`\n${summarize(results, profiles, tasks)}\n\nresults: ${file}`);
+      writeJson(file, { dir, profiles, repeat, concurrency, results: finished });
+      ui.print(`\n${summarize(finished, profiles, tasks)}\n\nresults: ${file}`);
     }
   }
-  return results.every((result) => result.passed) ? 0 : 1;
+  const finished = results.filter((result): result is Result => result !== undefined);
+  return finished.length === jobs.length && finished.every((result) => result.passed) ? 0 : 1;
 }

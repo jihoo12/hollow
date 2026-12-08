@@ -9,7 +9,7 @@ import path from "node:path";
 import { Interrupted } from "./abort.ts";
 import { connect, HttpError, sseData, Streamed, withRetries } from "./llm.ts";
 import { isNotFound, readJson, utcNow, withFileLock, writeJson } from "./storage.ts";
-import type { Message, TextCallback, ToolCall, ToolSpec } from "./types.ts";
+import type { Message, TextCallback, TokenUsage, ToolCall, ToolSpec } from "./types.ts";
 import { isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
 
@@ -528,6 +528,7 @@ export function responsesPayload(
   model: string,
   tools: ToolSpec[],
   effort: string | null = null,
+  promptCacheKey?: string | null,
 ): Doc {
   const instructions: string[] = [];
   const items: unknown[] = [];
@@ -561,6 +562,7 @@ export function responsesPayload(
   };
   if (instructions.length) payload.instructions = instructions.join("\n\n");
   if (effort) payload.reasoning = { effort };
+  if (promptCacheKey) payload.prompt_cache_key = promptCacheKey;
   return payload;
 }
 
@@ -626,7 +628,14 @@ export async function parseResponsesStream(lines: AsyncIterable<string>, onText?
   const message: Message = { role: "assistant", content: keys.map((key) => text.get(key)).join("") || null };
   if (toolCalls.length) message.tool_calls = toolCalls;
   if (reasoningItems.length) message.reasoning_items = reasoningItems;
-  if (typeof usage.input_tokens === "number") message.usage = { input_tokens: usage.input_tokens };
+  const tokenUsage: TokenUsage = {};
+  if (typeof usage.input_tokens === "number") tokenUsage.input_tokens = usage.input_tokens;
+  const inputDetails = isRecord(usage.input_tokens_details) ? usage.input_tokens_details : null;
+  if (inputDetails && typeof inputDetails.cached_tokens === "number") tokenUsage.cached_tokens = inputDetails.cached_tokens;
+  if (typeof usage.output_tokens === "number") tokenUsage.output_tokens = usage.output_tokens;
+  const outputDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : null;
+  if (outputDetails && typeof outputDetails.reasoning_tokens === "number") tokenUsage.reasoning_tokens = outputDetails.reasoning_tokens;
+  if (Object.keys(tokenUsage).length) message.usage = tokenUsage;
   return message;
 }
 
@@ -635,13 +644,14 @@ export interface ResponsesOptions {
   model: string;
   tools: ToolSpec[];
   effort?: string | null;
+  promptCacheKey?: string | null;
   onText?: TextCallback;
   signal?: AbortSignal;
 }
 
 export async function callResponses(messages: Message[], options: ResponsesOptions): Promise<Message> {
-  const { credentials, model, tools, effort = null, onText, signal } = options;
-  const body = JSON.stringify(responsesPayload(messages, model, tools, effort));
+  const { credentials, model, tools, effort = null, promptCacheKey = null, onText, signal } = options;
+  const body = JSON.stringify(responsesPayload(messages, model, tools, effort, promptCacheKey));
   await credentials.refresh();
   let refreshed = false;
 

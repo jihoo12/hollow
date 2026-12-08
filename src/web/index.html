@@ -1228,7 +1228,7 @@ function scope(event) {
   if (!live) return null;
   return event.task ? live.tasks[event.task] || null : live;
 }
-function newScope(box) { return { box, textEl: null, buf: "", tool: null, thinking: null, queued: false }; }
+function newScope(box) { return { box, textEl: null, buf: "", tool: null, tools: [], thinking: null, queued: false }; }
 function flushText(ctx, streaming = true) {
   ctx.queued = false;
   if (!ctx.textEl) return;
@@ -1276,9 +1276,11 @@ function onEvent(event) {
       const ctx = scope(event);
       if (!ctx) break;
       endText(ctx);
-      const host = ctx.tool || ctx.box;
+      const item = ctx.tools.find((t) => t.name === "task" && !t.hasSub) || ctx.tools.find((t) => !t.hasSub);
+      if (item) item.hasSub = true;
+      const host = item ? item.node : ctx.tool || ctx.box;
       const sub = el("div", "sub");
-      liveAppend(() => { host.append(sub); if (ctx.tool) ctx.tool.open = true; });
+      liveAppend(() => { host.append(sub); if (item) item.node.open = true; else if (ctx.tool) ctx.tool.open = true; });
       live.tasks[event.id] = newScope(sub);
       break;
     }
@@ -1309,7 +1311,12 @@ function onEvent(event) {
     }
     case "tool_call": {
       const ctx = scope(event);
-      if (ctx) liveAppend(() => { ctx.tool = addTool(event.name, event.detail, ctx.box); setToolRunning(ctx.tool); });
+      if (ctx) liveAppend(() => {
+        const node = addTool(event.name, event.detail, ctx.box);
+        setToolRunning(node);
+        ctx.tools.push({ name: event.name, node, hasSub: false });
+        ctx.tool = node;
+      });
       break;
     }
     case "confirm": {
@@ -1322,7 +1329,13 @@ function onEvent(event) {
       break;
     case "tool_result": {
       const ctx = scope(event);
-      if (ctx?.tool) { setToolResult(ctx.tool, event.result); ctx.tool = null; }
+      if (ctx) {
+        const idx = ctx.tools.findIndex((t) => t.name === event.name);
+        const item = idx >= 0 ? ctx.tools.splice(idx, 1)[0] : ctx.tools.shift();
+        const node = item ? item.node : ctx.tool;
+        if (node) setToolResult(node, event.result);
+        ctx.tool = ctx.tools.at(-1)?.node || null;
+      }
       break;
     }
     case "notice": {

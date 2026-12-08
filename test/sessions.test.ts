@@ -40,7 +40,11 @@ test("the bundled default profile prompt", async (t) => {
   assert.equal(profiles.profilePrompt(bundled, "missing"), "");
   const { specs, errors } = await tools.loadTools(bundled);
   assert.deepEqual(errors, []);
-  assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "write"]);
+  assert.deepEqual(specs.map((spec) => spec.function.name).sort(), ["bash", "edit", "read", "search", "write"]);
+  // Progressive disclosure: --web injects live visuals guidance, plain CLI omits it
+  assert.ok(!prompt.includes("D3.js v7"));
+  const webPrompt = await profiles.loadSystemPrompt(cli.parseArgs(["--web"]));
+  assert.ok(webPrompt.includes("D3.js v7"));
 });
 
 test("a missing default profile starts as a copy of the bundled one", async (t) => {
@@ -67,6 +71,37 @@ test("file tools: read, write and edit", async (t) => {
   assert.equal(fs.readFileSync(path.join(root, "sub/a.txt"), "utf8"), "1\n2\nThree\nTwo\n");
   fs.writeFileSync(path.join(root, "bin"), Buffer.from([1, 0, 2]));
   assert.match(await call("read", { path: "bin" }), /binary file/);
+
+  // Multi-edit (atomic) and fuzzy failure hint
+  await call("write", { path: "multi.ts", content: "export function alpha() {\n  return 1;\n}\nexport function beta() {\n  return 2;\n}\n" });
+  assert.match(
+    await call("edit", {
+      path: "multi.ts",
+      edits: [
+        { old_text: "return 1;", new_text: "return 10;" },
+        { old_text: "return 2;", new_text: "return 20;" },
+      ],
+    }),
+    /replaced 2 occurrences/,
+  );
+  assert.equal(fs.readFileSync(path.join(root, "multi.ts"), "utf8"), "export function alpha() {\n  return 10;\n}\nexport function beta() {\n  return 20;\n}\n");
+  assert.match(
+    await call("edit", { path: "multi.ts", old_text: "export function alpha() {\n  return 999;\n}", new_text: "x" }),
+    /Closest match near line 1/,
+  );
+
+  // search tool: grep, files (including recursive ** globs), files_only on single file, outline
+  await call("write", { path: "deep/a/b/nested.ts", content: "export const nestedVal = 42;\n" });
+  assert.match(await call("search", { mode: "grep", pattern: "return 20" }), /multi\.ts:5:/);
+  assert.match(await call("search", { mode: "grep", pattern: "return 20", path: "multi.ts", files_only: true }), /multi\.ts \(1 matches\)/);
+  assert.match(await call("search", { mode: "files", glob: "deep/**/*.ts" }), /deep\/a\/b\/nested\.ts/);
+  assert.match(await call("search", { mode: "outline", path: "multi.ts" }), /1\texport function alpha\(\)/);
+  assert.match(await call("search", { mode: "outline", path: "multi.ts" }), /4\texport function beta\(\)/);
+
+  // workspaceHint strips newlines from untrusted script/file names
+  await call("write", { path: "package.json", content: JSON.stringify({ scripts: { "bad\n## injected": "echo hi" } }) });
+  const hint = profiles.workspaceHint(root);
+  assert.ok(!hint.includes("\n"));
 });
 
 test("a missing default profile is created; others must exist", async (t) => {
@@ -252,7 +287,7 @@ test("--json prints the turn as JSON lines; piped input joins the prompt", async
   assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "message", "done"]);
   assert.equal(events[1].detail, "echo hi");
   assert.equal(events.at(-1).answer, "two lines");
-  assert.deepEqual(events.at(-1).stats, { steps: 2, toolCalls: 1, inputTokens: 0 });
+  assert.deepEqual(events.at(-1).stats, { steps: 2, toolCalls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, reasoningTokens: 0 });
 
   cli.io.readStdin = async () => "just this\n";
   assert.equal((await run()).code, 0); // piped input alone is a one-shot prompt, not REPL lines
@@ -280,8 +315,9 @@ test("--eval runs each task in a fresh folder per profile and reports the check"
     assert.match(messages.at(-1)!.content!, /seed/);
     return { content: "finished" };
   });
-  const { code, out, err } = await run("--eval", tasks, "--profile", "good,lazy", "--repeat", "2");
+  const { code, out, err } = await run("--eval", tasks, "--profile", "good,lazy", "--repeat", "2", "--concurrency", "2");
   assert.equal(code, 1, err); // not every run passed
+  assert.match(err, /concurrency=2/);
   assert.match(err, /PASS {2}good {2}make-file #1/);
   assert.match(err, /FAIL {2}lazy {2}make-file #2/);
   assert.match(out, /good +2\/2/);
@@ -289,8 +325,13 @@ test("--eval runs each task in a fresh folder per profile and reports the check"
   assert.equal(new Set(folders).size, 4);
   for (const folder of folders) assert.equal(fs.existsSync(folder), false);
   const file = /results: (.+\.json)/.exec(out)![1];
-  const saved = storage.readJson(file) as { results: { passed: boolean; steps: number }[] };
+  const saved = storage.readJson(file) as {
+    concurrency: number;
+    results: { passed: boolean; steps: number; trace: { step: number; tools: { name: string }[] }[] }[];
+  };
+  assert.equal(saved.concurrency, 2);
   assert.deepEqual(saved.results.map((result) => [result.passed, result.steps]), [[true, 2], [true, 2], [false, 2], [false, 2]]);
+  assert.equal(saved.results[0].trace[0].tools[0].name, "bash");
   assert.match((await run("--eval", path.join(root, "nope"))).err, /ENOENT|no such/);
 });
 

@@ -9,7 +9,7 @@ import * as checkpoints from "./checkpoints.ts";
 import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName } from "./profiles.ts";
 import { listSessions, loadSession, newSession, saveSession } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
-import { errorText } from "./types.ts";
+import { errorText, isRecord } from "./types.ts";
 import * as ui from "./ui.ts";
 
 export const EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
@@ -70,6 +70,22 @@ export function sessionDelegates(args: Args, session?: Session | null): Delegate
 
 export function sessionAgentConfig(args: Args, session: Session | null | undefined, name: string): AgentConfig {
   return agentConfigFrom(profileConfig(args, session), name);
+}
+
+/** Optional config.json "subagent": {"model": "...", "effort": "..."} for hollow's own sub-agents. */
+export function sessionSubagentConfig(args: Args, session?: Session | null): { model: string | null; effort: string | null } {
+  const cfg = profileConfig(args, session);
+  const sub = isRecord(cfg.subagent) ? cfg.subagent : {};
+  const model = typeof sub.model === "string" && sub.model.trim() ? sub.model.trim() : null;
+  let effort: string | null = null;
+  if (typeof sub.effort === "string") {
+    try {
+      effort = normalizeEffort(sub.effort);
+    } catch {
+      // ignore invalid effort in config.json
+    }
+  }
+  return { model, effort };
 }
 
 export async function activateSession(args: Args, authMode: string, resume: string | null): Promise<Session> {
@@ -146,6 +162,7 @@ export async function runSessionTurn(
   const save = () => saveSession(args.sessionsDir, session, model, authMode, messages, effort, profile);
   const label = userInput ?? String([...messages].reverse().find((message) => message.content)?.content ?? "");
   const saved = checkpointProfile(args, session, `before: ${label.split(/\s+/).join(" ").slice(0, 60)}`);
+  const subagent = sessionSubagentConfig(args, session);
   try {
     await agent.runTurn(messages, userInput, {
       baseUrl: args.baseUrl || llm.DEFAULT_BASE_URL,
@@ -156,6 +173,9 @@ export async function runSessionTurn(
       confirm: args.confirm,
       credentials,
       effort,
+      promptCacheKey: session.id,
+      subagentModel: subagent.model,
+      subagentEffort: subagent.effort,
       refresh,
       prompt: makePrompts(args, session),
       delegates: {

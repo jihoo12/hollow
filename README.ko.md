@@ -75,14 +75,14 @@ profiles/
   default/
     PROMPT.md        # 시스템 프롬프트
     prompts/*.md     # 하네스가 모델에게 하는 나머지 말 전부 (아래 참고)
-    config.json      # 선택: {"model": "...", "effort": "...", "context_warn": 100000}
-    tools/*.ts       # 도구: default에는 read, write, edit가 들어 있고 AI가 더 만듭니다
+    config.json      # 선택: {"model": "...", "effort": "...", "context_warn": 100000, "subagent": {"model": "...", "effort": "..."}}
+    tools/*.ts       # 도구: default에는 read, write, edit, search가 들어 있고 AI가 더 만듭니다
     ui/              # 선택: AI가 직접 만드는 웹 UI (--web이 내장 화면 대신 띄움)
 ```
 
-- **하네스가 모델에게 하는 말은 전부 프로필에 있습니다.** 시스템 프롬프트는 프로필의 `PROMPT.md` 그대로이고, 하네스는 `{{자리표시자}}`(`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `delegates`, `profile_errors`)만 채웁니다. 나머지 문구는 `prompts/`에 있습니다: `subagent.md`(`task` 서브에이전트의 시스템 프롬프트에 덧붙음), `delegate.md`(`claude`·`agy`에 `task`를 위임할 때 덧붙음, `{{name}}`, `{{mode}}`), `recovery.md`(컨텍스트가 넘쳤을 때, `{{index}}`), `context-warn.md`(정리하라는 알림, `{{tokens}}`), `max-steps.md`(스텝 한도 도달 시 마무리 요약, `{{max_steps}}`). 파일이 없으면 아무 말도 하지 않습니다. 도구 설명(`bash`, `context`, `task`)은 각 도구 정의의 일부라서 코드에 남아 있습니다.
+- **하네스가 모델에게 하는 말은 전부 프로필에 있습니다.** 시스템 프롬프트는 프로필의 `PROMPT.md` 그대로이고, 하네스는 `{{자리표시자}}`(`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `delegates`, `cwd`, `workspace`, `web_hint`, `profile_errors`)만 채웁니다. `workspace` 스냅숏은 턴 시작 시 고정되어 프롬프트 캐시를 깨지 않고, `web_hint`는 `--web` 모드에서만 주입됩니다. 나머지 문구는 `prompts/`에 있습니다: `subagent.md`(`task` 서브에이전트의 시스템 프롬프트에 덧붙음), `delegate.md`(`claude`·`agy`에 `task`를 위임할 때 덧붙음, `{{name}}`, `{{mode}}`), `recovery.md`(컨텍스트가 넘쳤을 때, `{{index}}`), `context-warn.md`(정리하라는 알림, `{{tokens}}`), `max-steps.md`(스텝 한도 도달 시 마무리 요약, `{{max_steps}}`). 파일이 없으면 아무 말도 하지 않습니다. 도구 설명(`bash`, `context`, `task`)은 각 도구 정의의 일부라서 코드에 남아 있습니다.
 - 도구 파일은 `SPEC = {name, description, parameters}`와 `run(args, ctx)`를 export합니다. `run`은 문자열이나 문자열을 돌려주는 Promise를 반환합니다. `ctx`는 `{signal, cwd, timeout, log}`입니다. Stop이나 Ctrl+C를 누르면 `signal`이 중단되고, 도구가 이를 무시해도 하네스는 기다리지 않고 턴을 멈춥니다. `log(text)`는 사용자에게 진행 상황을 보여 줍니다(모델에게는 가지 않음). 파일은 타입만 지우고 실행하는 TypeScript라서, 컴파일이 필요한 문법(enum, namespace)은 오류로 표시됩니다. `.js`, `.mjs`도 됩니다. 파일이 바뀔 때마다 다시 불러오므로 AI가 만든 도구를 같은 턴 안에서 바로 쓸 수 있습니다. `_`로 시작하는 파일은 무시합니다.
-- 기본 `default` 프로필에는 `read`(줄 번호, offset/limit), `write`, `edit`(정확한 문자열 치환, 일치하는 곳이 여러 개면 거절) 도구가 들어 있습니다. heredoc이나 `sed`로 파일을 고치면 실수가 잦기 때문입니다. 평범한 프로필 도구라서 AI가 고칠 수 있고, 빈 상태로 만든 프로필에는 없습니다. `default` 프로필이 없으면 기본 프로필을 복사해서 만듭니다.
+- 기본 `default` 프로필에는 `read`(줄 번호, offset/limit, 기본 400줄), `write`, `edit`(단일·다중 `edits[]` 원자적 치환, 실패 시 가장 유사한 줄 스니펫 힌트), `search`(`grep`·`files`·`outline` 심볼 맵, 토큰 예산 제한) 도구가 들어 있습니다. 평범한 프로필 도구라서 AI가 고칠 수 있고, 빈 상태로 만든 프로필에는 없습니다. `default` 프로필이 없으면 기본 프로필을 복사해서 만듭니다. 한 스텝 안의 연속된 읽기 전용 독립 도구(`read`, `search`, `readonly: true`인 `task`)는 병렬 실행됩니다(`--confirm`이 꺼져 있을 때).
 - 도구나 `config.json`에 오류가 있으면 시스템 프롬프트에 오류가 표시되어 AI가 직접 고칠 수 있습니다. 하네스는 멈추지 않습니다.
 - 모델/추론 강도 우선순위: `-m`/`--effort` > 프로필 `config.json` > 환경 변수 > 저장된 세션 > 기본값.
 - **체크포인트:** 턴마다 시작 전에 프로필 파일을 저장합니다(`<profiles>/.snapshots/`, 바뀐 것이 있을 때만). 턴에서 프로필이 바뀌면 무엇이 바뀌었는지 알려 주고, `/diff`로 unified diff를 보고, `/undo`로 지금과 다른 가장 최근 저장 상태로 되돌립니다(반복하면 더 이전으로). 프로필은 git으로도 관리되므로 `git diff`도 쓸 수 있습니다.
@@ -101,10 +101,10 @@ REPL에서 `/profile`로 목록, `/profile <name>`으로 전환, `/profile new <
 
 ```bash
 hollow --eval evals                                  # 현재 프로필
-hollow --eval evals --profile default,research --repeat 3
+hollow --eval evals --profile default,research --repeat 3 --concurrency 4
 ```
 
-과제 파일은 마크다운 파일로, 앞부분에 `setup`(선택)과 `check` 명령을 적고 그 뒤에 프롬프트를 씁니다([`evals/README.md`](evals/README.md) 참고). 실행마다 새 임시 폴더에서 시작합니다. `setup`이 폴더를 준비하고, 에이전트가 그 안에서 일하고, `check`가 판정합니다(종료 코드 0이면 통과). 요약에는 프로필별 통과 수, 평균 단계·도구 호출·입력 토큰·시간과 과제×프로필 표가 나오고, 전체 결과는 `.hollow/evals/`에 저장됩니다. 모든 실행이 통과해야 종료 코드가 0입니다. 시스템 프롬프트가 AI에게 `--eval`을 알려 주므로 AI가 자기 변경을 직접 확인할 수 있습니다.
+과제 파일은 마크다운 파일로, 앞부분에 `setup`(선택)과 `check` 명령을 적고 그 뒤에 프롬프트를 씁니다([`evals/README.md`](evals/README.md) 참고). 실행마다 새 임시 폴더에서 시작합니다. `setup`이 폴더를 준비하고, 에이전트가 그 안에서 일하고, `check`가 판정합니다(종료 코드 0이면 통과). `--concurrency`(`-j`, `HOLLOW_EVAL_CONCURRENCY`)로 여러 실행을 병렬로 돌릴 수 있습니다. 요약에는 프로필별 통과 수, 평균 단계·도구 호출·입력 토큰·캐시 적중률(`cache%`)·출력 토큰·시간과 과제×프로필 표가 나오고, 전체 결과(세부 토큰 및 단계별 도구 트레이스 포함)는 `.hollow/evals/`에 저장됩니다. 모든 실행이 통과해야 종료 코드가 0입니다. 시스템 프롬프트가 AI에게 `--eval`을 알려 주므로 AI가 자기 변경을 직접 확인할 수 있습니다.
 
 ### AI가 만드는 UI
 
@@ -130,12 +130,13 @@ hollow --eval evals --profile default,research --repeat 3
 
 하네스는 대화를 자동으로 자르거나 요약하지 않습니다. 대신 모델에게 내장 `context` 도구를 주고 컨텍스트 관리를 맡깁니다.
 
-- `list`: 메시지별 번호, 역할, 크기, 미리보기와 전체 토큰 추정치
+- `list`: 메시지별 번호, 역할, 크기, 미리보기와 전체 토큰 추정치(한글 등 비ASCII 문자 보정)
 - `show`: 메시지 하나를 전체 표시
 - `set`: 메시지 하나의 내용을 다시 쓰기 (예: 큰 도구 출력을 필요한 요점만 남기기)
 - `replace`: 연속된 메시지 범위를 요약 노트 하나로 바꾸거나, 내용 없이 지우기
+- `batch`: 겹치지 않는 여러 `set`·`replace` 편집을 높은 인덱스부터 원자적으로 한 번에 적용(인덱스 밀림 방지 및 프롬프트 캐시 보존에 유리)
 
-`task` 도구도 있습니다. 모델이 독립적인 일(넓은 검색, 코드에 대한 질문, 명확한 변경)을 서브에이전트에게 맡기면, 서브에이전트는 빈 컨텍스트로 시작해 `task`를 뺀 같은 도구로 일합니다. 대화에는 서브에이전트의 최종 보고만 들어오지만, 사용자는 서브에이전트가 일하는 모습을 볼 수 있습니다. 웹 UI에서는 `task` 호출 안에서 서브에이전트의 글과 도구 호출이 실시간으로 나오고(실행 중엔 펼쳐짐), 그 작업이 세션에 저장되어 새로고침 후에도 남습니다. 터미널에서는 `┌─ task:`와 `└─ task done` 사이에 보입니다. claude가 자기 Task 도구로 띄운 서브에이전트도 똑같이 보입니다. `--confirm`과 Stop도 그대로 적용됩니다.
+`task` 도구도 있습니다. 모델이 독립적인 일(넓은 검색, 코드에 대한 질문, 명확한 변경)을 서브에이전트에게 맡기면, 서브에이전트는 빈 컨텍스트로 시작해 `task`를 뺀 같은 도구로 일합니다. 한 스텝에 여러 `readonly: true` `task`를 호출하면 병렬로 실행되며(파일 수정 가능한 작업은 충돌 방지를 위해 순차 실행), `hollow` 서브에이전트는 `effort` 인자나 `config.json`의 `"subagent": {"model", "effort"}`로 추론 강도와 모델을 따로 배분할 수 있습니다. 대화에는 서브에이전트의 최종 보고만 들어오지만, 사용자는 서브에이전트가 일하는 모습을 볼 수 있습니다. 웹 UI에서는 `task` 호출 안에서 서브에이전트의 글과 도구 호출이 실시간으로 나오고(실행 중엔 펼쳐짐), 그 작업이 세션에 저장되어 새로고침 후에도 남습니다. 터미널에서는 `┌─ task:`와 `└─ task done` 사이에 보입니다. claude가 자기 Task 도구로 띄운 서브에이전트도 똑같이 보입니다. `--confirm`과 Stop도 그대로 적용됩니다.
 
 시스템 메시지와 현재 단계의 메시지는 고칠 수 없고, 도구 호출과 그 출력은 함께 남기거나 함께 지워야 합니다. 그래서 어떻게 편집해도 API에 보낼 수 있는 기록이 유지됩니다. 컨텍스트가 `--context-warn`(`HOLLOW_CONTEXT_WARN`, 프로필 `config.json`의 `"context_warn"`, 기본 100000토큰, `0`이면 끔)을 넘으면 도구 출력 끝에 정리를 권하는 한 줄이 붙습니다. 시스템 프롬프트는 바꾸지 않으므로 프롬프트 캐시가 깨지지 않습니다. REPL의 `/context`로 사람도 같은 목록을 볼 수 있습니다.
 
@@ -178,7 +179,7 @@ hollow --web --no-browser --port 9000
 
 ## 도구 실행과 안정성
 
-`--confirm`은 각 `bash` 명령 실행 전에 확인합니다. `--timeout`의 기본값은 명령당 30초이며, 시간이 초과되면 명령이 띄운 백그라운드 프로세스까지 함께 종료합니다. 명령의 표준 입력은 비어 있고, 표준 오류는 순서대로 표준 출력에 합쳐지며, 긴 출력은 앞부분과 뒷부분을 남기고 가운데를 자릅니다. `--max-steps`의 기본값은 일반 턴에서 `0`(무제한), 무인 `--eval` 실행에서는 `50`입니다(`--max-steps N`이나 `config.json`의 `"max_steps"`로 상한을 걸 수 있고, 한도에 도달하면 마무리 요약을 저장한 뒤 `/continue`로 이어갈 수 있습니다).
+`--confirm`은 각 `bash` 명령 실행 전에 확인합니다. `--timeout`의 기본값은 명령당 30초이며, 시간이 초과되면 명령이 띄운 백그라운드 프로세스까지 함께 종료합니다. 명령의 표준 입력은 비어 있고, 표준 오류는 순서대로 표준 출력에 합쳐지며, ANSI 제어 문자는 자동 제거됩니다. 긴 출력은 앞부분과 뒷부분을 남기고 가운데를 자르면서 전체 내용을 임시 파일(권한 `0600`)에 저장해 필요할 때 `read`/`search`로 다시 볼 수 있게 경로를 알려 줍니다. `--max-steps`의 기본값은 일반 턴에서 `0`(무제한), 무인 `--eval` 실행에서는 `50`입니다(`--max-steps N`이나 `config.json`의 `"max_steps"`로 상한을 걸 수 있고, 한도에 도달하면 마무리 요약을 저장한 뒤 `/continue`로 이어갈 수 있습니다).
 
 모델 응답은 스트리밍으로 바로 출력되고, 429·5xx·네트워크 오류는 백오프하며 최대 4번 시도합니다(출력이 시작된 뒤에는 재시도하지 않습니다). 서버가 2분 동안 아무것도 보내지 않으면 네트워크 오류로 봅니다. 턴 도중 Ctrl+C를 누르거나 오류·단계 한도로 멈추면 그때까지의 진행 내용을 저장하고(실행되지 않은 도구 호출은 중단됨으로 표시) REPL로 돌아옵니다. "계속"이라고 입력하면 이어서 진행합니다. 모델이 한 번도 응답하지 못한 턴은 저장하지 않습니다.
 

@@ -7,7 +7,7 @@ import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import type { PromptFn } from "./profiles.ts";
 import * as tools from "./tools.ts";
-import type { Handlers, Message, ToolArgs, ToolSpec } from "./types.ts";
+import type { Handlers, Message, TokenUsage, ToolArgs, ToolCall, ToolSpec } from "./types.ts";
 import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 
@@ -87,6 +87,25 @@ export function contextFooter(
 /** No profile: the harness says nothing of its own. */
 export const noPrompts: PromptFn = () => "";
 
+const SUBAGENT_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
+/** Built-in read-only tools safe to run concurrently when called together in a step. */
+export const PARALLEL_TOOLS = new Set(["read", "search"]);
+
+/** True if this tool call can safely execute concurrently with adjacent parallel-safe calls. */
+function isParallelSafe(call: ToolCall): boolean {
+  const name = call.function?.name ?? "";
+  if (PARALLEL_TOOLS.has(name)) return true;
+  if (name === "task") {
+    try {
+      const parsed = JSON.parse(call.function?.arguments ?? "{}");
+      return Boolean(parsed && typeof parsed === "object" && (parsed as Record<string, unknown>).readonly === true);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export const TASK_SPEC: ToolSpec = {
   type: "function",
   function: {
@@ -94,6 +113,7 @@ export const TASK_SPEC: ToolSpec = {
     description:
       "Delegate a self-contained job to a sub-agent that starts with a fresh, empty context and works in the " +
       "same folder; only its final report comes back so its searching and reading don't fill your context. " +
+      "Multiple independent task calls in one step run in parallel. " +
       "It sees nothing of this conversation: describe the job completely (goal, relevant files, constraints, " +
       "and what to report). Defaults to 'hollow' (your own model and tools), or choose 'claude' / 'agy' to " +
       "delegate to an external coding agent when an independent perspective, review, or heavy sub-task helps.",
@@ -110,6 +130,13 @@ export const TASK_SPEC: ToolSpec = {
           type: "boolean",
           description: "If true, run in read-only/plan mode without editing files (ideal for reviews or research).",
         },
+        effort: {
+          type: "string",
+          enum: ["none", "low", "medium", "high", "xhigh", "max"],
+          description:
+            "Reasoning effort for a 'hollow' sub-agent (e.g. 'low' for search/summary, 'high'/'xhigh' for deep analysis). " +
+            "Defaults to profile subagent config or your current effort.",
+        },
       },
       required: ["prompt"],
     },
@@ -121,10 +148,21 @@ export interface TurnStats {
   steps: number;
   toolCalls: number;
   inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
 }
 
 export function newStats(): TurnStats {
-  return { steps: 0, toolCalls: 0, inputTokens: 0 };
+  return { steps: 0, toolCalls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+}
+
+function addUsage(stats: TurnStats | undefined, usage: TokenUsage | undefined): void {
+  if (!stats || !usage) return;
+  stats.inputTokens += usage.input_tokens ?? 0;
+  stats.cachedTokens += usage.cached_tokens ?? 0;
+  stats.outputTokens += usage.output_tokens ?? 0;
+  stats.reasoningTokens += usage.reasoning_tokens ?? 0;
 }
 
 /** The text a finished sub-agent leaves: its last words, or what it said before it was stopped. */
@@ -196,7 +234,7 @@ async function wrapUpMaxSteps(messages: Message[], send: Send, maxSteps: number,
     if (text && !streamed) out.message(text);
     if (options.stats) {
       options.stats.steps++;
-      options.stats.inputTokens += reply.usage?.input_tokens ?? 0;
+      addUsage(options.stats, reply.usage);
     }
     return text;
   } catch (error) {
@@ -220,6 +258,11 @@ export interface TurnOptions {
   confirm?: boolean;
   credentials?: oauth.Credentials | null;
   effort?: string | null;
+  /** Sticky prompt cache key (e.g. session ID) for Responses API cache routing. */
+  promptCacheKey?: string | null;
+  /** Default model/effort for hollow sub-agents spawned by task (falls back to parent's). */
+  subagentModel?: string | null;
+  subagentEffort?: string | null;
   refresh?: Refresh;
   contextWarn?: number;
   signal?: AbortSignal;
@@ -275,6 +318,14 @@ async function runTask(
     });
   }
 
+  const rawEffort = typeof args.effort === "string" ? args.effort.trim().toLowerCase() : "";
+  if (rawEffort && !SUBAGENT_EFFORTS.has(rawEffort)) {
+    return `[error] invalid effort '${args.effort}'. Choose one of: ${[...SUBAGENT_EFFORTS].join(", ")}.`;
+  }
+  const subModel = options.subagentModel || options.model;
+  const subEffort = rawEffort || options.subagentEffort || options.effort || null;
+  const subCacheKey = options.promptCacheKey ? `${options.promptCacheKey}:sub` : null;
+
   const baseNote = (options.prompt ?? noPrompts)("subagent");
   const readonlyNote = readonly ? "Read-only task: do not modify files; inspect and report only." : "";
   const note = [baseNote, readonlyNote].filter(Boolean).join("\n\n");
@@ -292,7 +343,16 @@ async function runTask(
   const title = readonly ? `readonly: ${prompt}` : prompt;
   const view = ui.subagent(ui.current(), title);
   try {
-    await ui.use(view, () => runTurn(messages, prompt, { ...options, refresh, depth: 1 }));
+    await ui.use(view, () =>
+      runTurn(messages, prompt, {
+        ...options,
+        model: subModel,
+        effort: subEffort,
+        promptCacheKey: subCacheKey,
+        refresh,
+        depth: 1,
+      }),
+    );
   } catch (error) {
     if (isInterrupt(error)) throw error;
     const summary = error instanceof MaxStepsReached && error.summary ? error.summary : "";
@@ -320,7 +380,9 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
   const request: Send = (raw, specs, onText) => {
     const history = modelView(raw);
     return credentials
-      ? providers.responses(history, { credentials, model: options.model, tools: specs, effort, onText, signal })
+      ? providers.responses(history, {
+          credentials, model: options.model, tools: specs, effort, promptCacheKey: options.promptCacheKey, onText, signal,
+        })
       : providers.chat(history, {
           baseUrl: options.baseUrl, apiKey: options.apiKey, model: options.model, tools: specs, effort, onText, signal,
         });
@@ -345,12 +407,8 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       }
       const stepHandlers: Handlers = { ...handlers, context: context.makeHandler(messages) };
       const builtins: ToolSpec[] = [context.SPEC];
-      let taskLog = null as Message[] | null; // set by a task call, kept on its tool message
-      if (depth === 0) {
-        const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
-        stepHandlers.task = (args) => runTask(args, system, options, (log) => void (taskLog = log));
-        builtins.push(TASK_SPEC);
-      }
+      const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
+      if (depth === 0) builtins.push(TASK_SPEC);
       let streamed = false;
       let msg: Message;
       try {
@@ -377,23 +435,54 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       if (stats) {
         stats.steps++;
         stats.toolCalls += toolCalls.length;
-        stats.inputTokens += msg.usage?.input_tokens ?? 0;
+        addUsage(stats, msg.usage);
       }
 
       if (msg.content && !streamed) out.message(msg.content);
       if (!toolCalls.length) return;
 
-      for (const call of toolCalls) {
+      const runOne = async (call: ToolCall): Promise<Message> => {
         const fn = call.function ?? { name: "", arguments: "" };
-        const output = await tools.executeTool(fn.name ?? "", fn.arguments ?? "", {
-          timeout, confirm, handlers: stepHandlers, signal, cwd: options.cwd,
+        const name = fn.name ?? "";
+        let callTaskLog: Message[] | null = null;
+        const callHandlers: Handlers =
+          depth === 0 && name === "task"
+            ? { ...stepHandlers, task: (args) => runTask(args, system, options, (log) => void (callTaskLog = log)) }
+            : stepHandlers;
+        const output = await tools.executeTool(name, fn.arguments ?? "", {
+          timeout, confirm, handlers: callHandlers, signal, cwd: options.cwd,
         });
         const result: Message = { role: "tool", tool_call_id: call.id, content: output };
-        if (taskLog) {
-          result.subagent = taskLog;
-          taskLog = null;
+        if (callTaskLog) result.subagent = callTaskLog;
+        return result;
+      };
+
+      // Group consecutive parallel-safe tool calls (read, search, readonly tasks) so they run concurrently,
+      // while keeping write-capable tasks, stateful tools, and confirmed calls sequential in exact order.
+      for (let i = 0; i < toolCalls.length; ) {
+        if (!confirm && isParallelSafe(toolCalls[i])) {
+          let end = i + 1;
+          while (end < toolCalls.length && isParallelSafe(toolCalls[end])) end++;
+          const batch = toolCalls.slice(i, end);
+          if (batch.length === 1) {
+            messages.push(await runOne(batch[0]));
+          } else {
+            const settled = await Promise.allSettled(batch.map((call) => runOne(call)));
+            let failure: unknown = null;
+            for (const outcome of settled) {
+              if (outcome.status === "fulfilled") {
+                messages.push(outcome.value);
+              } else if (failure === null || isInterrupt(outcome.reason)) {
+                failure = outcome.reason;
+              }
+            }
+            if (failure !== null) throw failure;
+          }
+          i = end;
+        } else {
+          messages.push(await runOne(toolCalls[i]));
+          i++;
         }
-        messages.push(result);
       }
       const footer = contextFooter(messages, msg.usage?.input_tokens, contextWarn, options.prompt);
       if (footer) {
