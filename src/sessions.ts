@@ -2,6 +2,7 @@
 
 import { isInterrupt } from "./abort.ts";
 import * as agent from "./agent.ts";
+import { agentConfigFrom, listDelegatesFrom, type AgentConfig, type DelegateInfo } from "./delegates.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import * as checkpoints from "./checkpoints.ts";
@@ -53,6 +54,22 @@ export function contextWarn(args: Args, session?: Session | null): number {
   const configured = profileConfig(args, session).context_warn;
   if (typeof configured === "number" && Number.isInteger(configured)) return configured;
   return agent.DEFAULT_CONTEXT_WARN;
+}
+
+/** Max steps precedence: --max-steps > profile config.json "max_steps" > fallback (0 = unlimited). */
+export function sessionMaxSteps(args: Args, session?: Session | null, fallback = agent.DEFAULT_MAX_STEPS): number {
+  if (args.maxSteps !== null) return args.maxSteps;
+  const configured = profileConfig(args, session).max_steps;
+  if (typeof configured === "number" && Number.isInteger(configured) && configured >= 0) return configured;
+  return fallback;
+}
+
+export function sessionDelegates(args: Args, session?: Session | null): DelegateInfo[] {
+  return listDelegatesFrom(profileConfig(args, session));
+}
+
+export function sessionAgentConfig(args: Args, session: Session | null | undefined, name: string): AgentConfig {
+  return agentConfigFrom(profileConfig(args, session), name);
 }
 
 export async function activateSession(args: Args, authMode: string, resume: string | null): Promise<Session> {
@@ -134,13 +151,16 @@ export async function runSessionTurn(
       baseUrl: args.baseUrl || llm.DEFAULT_BASE_URL,
       apiKey: args.apiKey,
       model,
-      maxSteps: args.maxSteps,
+      maxSteps: sessionMaxSteps(args, session),
       timeout: args.timeout,
       confirm: args.confirm,
       credentials,
       effort,
       refresh,
       prompt: makePrompts(args, session),
+      delegates: {
+        config: (name) => sessionAgentConfig(args, session, name),
+      },
       contextWarn: contextWarn(args, session),
       signal,
       stats: hooks.stats,
@@ -149,8 +169,12 @@ export async function runSessionTurn(
     reportProfileChanges(saved, hooks);
     if (JSON.stringify(messages) !== JSON.stringify(base)) {
       await save(); // the model made progress: keep it
-      const reason = isInterrupt(error) ? "interrupted" : errorText(error);
-      ui.current().notice(`turn stopped (${reason}); progress saved. Say 'continue' to pick up.`);
+      if (error instanceof agent.MaxStepsReached) {
+        ui.current().notice(`reached max_steps=${error.maxSteps}; progress saved. Use /continue (or say 'continue') to pick up.`);
+      } else {
+        const reason = isInterrupt(error) ? "interrupted" : errorText(error);
+        ui.current().notice(`turn stopped (${reason}); progress saved. Say 'continue' to pick up.`);
+      }
     }
     throw error;
   }

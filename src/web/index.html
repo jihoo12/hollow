@@ -205,7 +205,7 @@ body.busy .uacts { display: none; }
 #diffview .hunk { color: var(--accent-text); }
 #diffview .none { color: var(--muted); padding: 24px; text-align: center; }
 
-/* group chat: who is speaking */
+/* agent avatars & delegate status */
 .who { display: flex; align-items: center; gap: 8px; margin: 22px 0 4px; font-size: 13px; font-weight: 650; }
 .urow + .who, .who:first-child { margin-top: 6px; }
 .avatar { --c: var(--accent); width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center;
@@ -215,11 +215,9 @@ body.busy .uacts { display: none; }
 .avatar[data-agent=agy] { --c: #2b8fd6; }
 .who .name { color: var(--text); }
 .agents { padding: 0 8px 10px; display: grid; gap: 1px; }
-.agent { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; padding: 5px 11px; border-radius: 8px;
-  text-align: left; font-size: 13.5px; transition: background .12s; }
-.agent:hover:not(:disabled) { background: var(--hover); }
+.agent { display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 11px; border-radius: 8px; font-size: 13.5px; }
 .agent .state { margin-left: auto; font-size: 11px; color: var(--faint); }
-.agent.default .state { color: var(--accent-text); font-weight: 600; background: var(--accent-soft); padding: 1px 7px; border-radius: 99px; }
+.agent.ready .state { color: var(--ok); font-weight: 550; }
 .agent.off { opacity: .5; }
 
 /* markdown, math & interactive widgets */
@@ -330,14 +328,6 @@ body.busy .uacts { display: none; }
 /* composer & floating controls */
 footer { padding: 0 20px 14px; }
 .composer-area { max-width: 800px; margin: 0 auto; position: relative; }
-.to { margin: 0 0 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); padding: 0 4px; }
-.to:empty { display: none; }
-.to .target { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
-.to .target .avatar { width: 18px; height: 18px; font-size: 9.5px; }
-.to .grow { flex: 1; }
-.to button { border: 1px solid var(--border); background: var(--raised); border-radius: 99px; padding: 1px 9px; font-size: 12px; color: var(--muted);
-  transition: color .15s, border-color .15s, background .15s; }
-.to button:hover:not(:disabled) { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
 
 .composer { border: 1px solid var(--border); border-radius: 18px; background: var(--raised); box-shadow: var(--shadow);
   padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, box-shadow .15s; }
@@ -459,7 +449,7 @@ footer { padding: 0 20px 14px; }
 <aside id="sidebar">
   <div class="brand"><span class="logo"></span>hollow<span class="grow"></span><span class="safe" title="The built-in page, shown whatever the profile's ui/ folder holds">safe mode</span><span class="dot" id="conn" title="disconnected"></span></div>
   <button id="new-session"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New session</button>
-  <div class="label">In this chat</div>
+  <div class="label">Delegates</div>
   <div class="agents" id="agents"></div>
   <div class="label">Sessions</div>
   <div class="search-wrap" id="search-wrap">
@@ -487,7 +477,6 @@ footer { padding: 0 20px 14px; }
   <footer>
     <div class="composer-area">
       <button id="jump" type="button" aria-label="Jump to latest"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>Jump to latest</button>
-      <div class="to" id="to"></div>
       <div id="ac" role="listbox"></div>
       <div class="composer">
         <textarea id="input" rows="1" placeholder="Message hollow…" autofocus></textarea>
@@ -545,7 +534,7 @@ footer { padding: 0 20px 14px; }
           <button id="send" aria-label="Send" title="Send"></button>
         </div>
       </div>
-      <div class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>⌘B</kbd> sidebar · <kbd>⌘K</kbd> model · type <kbd>/</kbd> commands or <kbd>@</kbd> agents</div>
+      <div class="hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>⌘B</kbd> sidebar · <kbd>⌘K</kbd> model · type <kbd>/</kbd> for commands</div>
     </div>
   </footer>
 </main>
@@ -845,6 +834,11 @@ input[type=text],input[type=number],select{padding:4px 8px;border-radius:7px;bor
       if(h>0&&h!==lastH){lastH=h;parent.postMessage({type:"hollow-widget-height",id:id,height:h},"*");}
     },30);
   }
+  window.hollow={
+    compose:function(text,opts){
+      parent.postMessage({type:"hollow-compose",id:id,text:String(text==null?"":text),append:Boolean(opts&&opts.append)},"*");
+    }
+  };
   if(!fill){
     function watch(){
       report();
@@ -899,12 +893,26 @@ function hydrateWidgets(root = transcript) {
 
 window.addEventListener("message", (e) => {
   const data = e.data;
-  if (!data || data.type !== "hollow-widget-height" || typeof data.id !== "string" || typeof data.height !== "number") return;
-  document.querySelectorAll(`iframe.widget-frame[data-wid="${CSS.escape(data.id)}"]`).forEach((frame) => {
-    if (frame.contentWindow !== e.source) return;
-    const h = Math.max(96, Math.min(860, Math.ceil(data.height)));
-    if (frame.style.height !== `${h}px`) frame.style.height = `${h}px`;
-  });
+  if (!data || typeof data.type !== "string") return;
+  if (data.type === "hollow-widget-height" && typeof data.id === "string" && typeof data.height === "number") {
+    document.querySelectorAll(`iframe.widget-frame[data-wid="${CSS.escape(data.id)}"]`).forEach((frame) => {
+      if (frame.contentWindow !== e.source) return;
+      const h = Math.max(96, Math.min(860, Math.ceil(data.height)));
+      if (frame.style.height !== `${h}px`) frame.style.height = `${h}px`;
+    });
+    return;
+  }
+  if (data.type === "hollow-compose" && typeof data.text === "string") {
+    const fromWidget = [...document.querySelectorAll("iframe.widget-frame")].some((frame) => frame.contentWindow === e.source);
+    if (!fromWidget) return;
+    const text = data.text.trim().slice(0, 8000);
+    if (!text) return;
+    input.value = data.append && input.value.trim() ? `${input.value.trimEnd()}\n${text}` : text;
+    autosize();
+    if (modalWidget) closeWidgetModal();
+    input.focus();
+    toast("Draft filled from widget — press Enter to send");
+  }
 });
 
 // expanded widget modal
@@ -1082,7 +1090,15 @@ function addSpeaker(name, parent = transcript) {
 function toolDetail(call) {
   const fn = call.function || {};
   if (fn.name === "bash" || fn.name === "task") {
-    try { const args = JSON.parse(fn.arguments || "{}"); return (fn.name === "bash" ? args.command : args.prompt) || ""; } catch { /* fall through */ }
+    try {
+      const args = JSON.parse(fn.arguments || "{}");
+      if (fn.name === "bash") return args.command || "";
+      const prompt = args.prompt || "";
+      const agent = typeof args.agent === "string" && args.agent.trim() && args.agent.trim().toLowerCase() !== "hollow"
+        ? args.agent.trim().toLowerCase() : "";
+      const tags = [agent, args.readonly ? "readonly" : ""].filter(Boolean);
+      return tags.length ? `[${tags.join(" · ")}] ${prompt}` : prompt;
+    } catch { /* fall through */ }
   }
   return fn.arguments || "";
 }
@@ -1180,7 +1196,11 @@ function renderMessages(messages, parent, nested = false) {
       const body = stopped ? content.slice(0, stopped.index) : content;
       if (body.startsWith("[hollow:")) addNotice(body.replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
       else if (body) addMarkdown(body, parent);
-      if (stopped) addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
+      if (stopped) {
+        addNotice(stopped[0].trim().replace(/^\[hollow:\s*|\]$/g, ""), false, parent);
+        const limit = !nested && message === messages[messages.length - 1] && /stopped after max_steps=(\d+)/.exec(stopped[0]);
+        if (limit) addIncomplete(Number(limit[1]), parent);
+      }
       for (const call of message.tool_calls || []) {
         tools[call.id] = addTool(call.function?.name || "?", toolDetail(call), parent);
       }
@@ -1246,15 +1266,11 @@ function onEvent(event) {
         }
         addUser(event.text).classList.add("enter");
         live = { ...newScope(el("div", "live")), tasks: {} };
+        addSpeaker("hollow", live.box);
         transcript.append(live.box);
         thinking(true);
       });
       scroller.scrollTop = scroller.scrollHeight;
-      break;
-    case "speaker":
-      if (!live) break;
-      endText(live);
-      liveAppend(() => addSpeaker(event.name, live.box));
       break;
     case "task_start": {
       const ctx = scope(event);
@@ -1319,6 +1335,9 @@ function onEvent(event) {
       $("#changes").classList.add("dirty");
       if (live) liveAppend(() => addProfileChange(event.files, live.box));
       break;
+    case "incomplete":
+      if (live) liveAppend(() => addIncomplete(event.max_steps, live.box));
+      break;
     case "error":
       turnError = event.text;
       if (live) liveAppend(() => addNotice(event.text, true, live.box)); else toast(event.text);
@@ -1329,6 +1348,24 @@ function onEvent(event) {
       setBusy(false);
       load();
       break;
+  }
+}
+
+function addIncomplete(maxSteps, parent = transcript) {
+  const card = el("div", "pchange");
+  const title = el("strong", null, "Step limit reached");
+  const what = el("span", "what", `Stopped after ${maxSteps} steps · progress saved`);
+  const btn = el("button", "primary", "Continue");
+  btn.onclick = () => continueTurn();
+  card.append(title, what, btn);
+  parent.append(card);
+}
+async function continueTurn(extra = "") {
+  const text = extra ? `continue: ${extra}` : "continue";
+  try {
+    await api("/api/send", { text });
+  } catch (e) {
+    toast(e.message);
   }
 }
 
@@ -1633,7 +1670,7 @@ function renderChrome() {
 
   renderAgents();
   $("#auth-chip").textContent = state.auth_mode === "oauth" ? "ChatGPT" : "API key";
-  $("#ui-badge").textContent = state.ui === "profile" ? "custom UI" : "";
+  $("#ui-badge").textContent = state.ui === "profile" ? "custom UI" : state.ui === "layered" ? "layered UI" : "";
 
   $("#model-label").textContent = modelDisplayName(state.model);
   $("#model-btn").title = `${state.model} · Click or Ctrl/⌘K to switch`;
@@ -1654,44 +1691,22 @@ function renderChrome() {
 }
 
 function renderAgents() {
-  const agents = state.participants || [{ name: "hollow", available: true }];
-  const target = state.default_agent || "hollow";
+  const delegates = state.delegates || [];
   const list = $("#agents");
   list.replaceChildren();
-  for (const agent of agents) {
-    const item = el("button", "agent" + (agent.available ? "" : " off") + (agent.name === target ? " default" : ""));
-    item.append(avatar(agent.name), el("span", null, agent.name),
-      el("span", "state", !agent.available ? "not installed" : agent.name === target ? "active" : agent.model || ""));
-    item.title = agent.available ? `Mention @${agent.name}` : `'${agent.command}' was not found on PATH`;
-    item.disabled = !agent.available;
-    item.onclick = () => mention(agent.name);
+  for (const agent of delegates) {
+    const item = el("div", "agent" + (agent.available ? " ready" : " off"));
+    item.append(
+      avatar(agent.name),
+      el("span", null, agent.name),
+      el("span", "state", !agent.available ? "not installed" : agent.model || "ready"),
+    );
+    item.title = agent.available
+      ? `hollow can delegate tasks to ${agent.name}`
+      : `'${agent.command}' was not found on PATH`;
     list.append(item);
   }
-  const to = $("#to");
-  const others = agents.filter((agent) => agent.available);
-  to.replaceChildren();
-  if (others.length > 1) {
-    const who = el("span", "target");
-    who.append(avatar(target), document.createTextNode(target));
-    to.append(el("span", null, "Replying:"), who, el("span", "grow"));
-    for (const agent of others) {
-      const chip = el("button", null, `@${agent.name}`);
-      chip.onclick = () => mention(agent.name);
-      to.append(chip);
-    }
-    const all = el("button", null, "@all");
-    all.onclick = () => mention("all");
-    to.append(all);
-  }
-  input.placeholder = others.length > 1 ? `Message ${target}… (@name brings in another agent)` : "Message hollow…";
-}
-function mention(name) {
-  const tag = `@${name} `;
-  if (!input.value.includes(tag)) input.value = tag + input.value.replace(/^\s+/, "");
-  autosize();
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
-  $("#sidebar").classList.remove("open");
+  input.placeholder = "Message hollow…";
 }
 
 function setBusy(on) {
@@ -1803,7 +1818,8 @@ const SLASH_META = [
   { cmd: "/resume", desc: "Resume a session by ID or prefix", insert: "/resume " },
   { cmd: "/diff", desc: "Inspect recent profile changes", instant: true },
   { cmd: "/undo", desc: "Revert the latest profile change", instant: true },
-  { cmd: "/agents", desc: "Show agents in this chat", instant: true },
+  { cmd: "/continue", desc: "Continue an incomplete turn", instant: true },
+  { cmd: "/agents", desc: "Show available delegate agents", instant: true },
 ];
 let acItems = [];
 let acFocus = 0;
@@ -1828,28 +1844,7 @@ function updateAc() {
       },
     }));
   } else {
-    const match = /(?:^|\s)@([A-Za-z0-9_-]*)$/.exec(before);
-    if (match && state?.participants?.length > 1) {
-      const q = match[1].toLowerCase();
-      const start = pos - match[1].length - 1;
-      const available = state.participants.filter((a) => a.available);
-      const list = [...available.map((a) => ({ name: a.name, desc: a.name === state.default_agent ? "currently answering" : a.model || "available" })),
-        { name: "all", desc: "ask every agent in turn" }];
-      acItems = list.filter((a) => a.name.startsWith(q)).map((a) => ({
-        kind: "mention", key: `@${a.name}`, name: a.name, desc: a.desc,
-        apply: () => {
-          const after = val.slice(pos);
-          input.value = val.slice(0, start) + `@${a.name} ` + after;
-          const next = start + a.name.length + 2;
-          input.setSelectionRange(next, next);
-          closeAc();
-          autosize();
-          input.focus();
-        },
-      }));
-    } else {
-      return closeAc();
-    }
+    return closeAc();
   }
   if (!acItems.length) return closeAc();
   acFocus = Math.min(acFocus, acItems.length - 1);
@@ -1861,7 +1856,6 @@ function renderAc() {
   acItems.forEach((item, idx) => {
     const row = el("button", "ac-item" + (idx === acFocus ? " focus" : ""));
     row.type = "button";
-    if (item.kind === "mention" && item.name !== "all") row.append(avatar(item.name));
     row.append(el("span", "cmd", item.key), el("span", "desc", item.desc));
     row.onmouseenter = () => { acFocus = idx; syncAcFocus(); };
     row.onmousedown = (e) => { e.preventDefault(); item.apply(); };
@@ -1897,8 +1891,9 @@ const SLASH = {
   "/clear": () => command("clear"),
   "/resume": (v) => command("resume", v),
   "/diff": () => showDiff(),
-  "/agents": () => toast((state.participants || []).map((a) => `@${a.name}${a.available ? "" : " (not installed)"}`).join("  ") + ` · answering: ${state.default_agent}`),
+  "/agents": () => toast("Delegates: " + (state.delegates || []).map((a) => `${a.name}${a.available ? " (ready)" : " (not installed)"}`).join(" · ")),
   "/undo": () => undoProfile(),
+  "/continue": (v) => continueTurn(v),
   "/model": (v) => v ? command("model", v) : togglePopover(0),
   "/effort": (v) => v ? command("effort", v) : togglePopover(1),
   "/profile": (v) => {

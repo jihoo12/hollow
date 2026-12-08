@@ -8,7 +8,7 @@ import * as oauth from "./oauth.ts";
 import { DEFAULT_PROFILES_DIR, expandHome } from "./profiles.ts";
 import { Repl } from "./repl.ts";
 import {
-  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, showSessionId,
+  activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, runSessionTurn, showSessionId,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
@@ -16,7 +16,6 @@ import * as ui from "./ui.ts";
 import { eprint, print } from "./ui.ts";
 import { WebApp } from "./web.ts";
 import { runEvals } from "./evals.ts";
-import { runRoomTurn } from "./room.ts";
 
 export function loadDotenv(file = ".env"): void {
   let text: string;
@@ -86,7 +85,7 @@ const OPTIONS: Option[] = [
   { flags: ["--profile"], key: "profile", kind: "string", help: "Harness profile name" },
   { flags: ["--profiles-dir"], key: "profilesDir", kind: "string", help: "Where profiles live" },
   { flags: ["--sessions-dir"], key: "sessionsDir", kind: "string", help: "Where sessions are saved" },
-  { flags: ["--max-steps"], key: "maxSteps", kind: "int", help: "Steps per turn (default 20)" },
+  { flags: ["--max-steps"], key: "maxSteps", kind: "int", help: "Steps per turn (default 0 = unlimited; 50 for --eval)" },
   { flags: ["--timeout"], key: "timeout", kind: "int", help: "Seconds per bash command (default 30)" },
   {
     flags: ["--context-warn"], key: "contextWarn", kind: "int",
@@ -153,7 +152,7 @@ export function defaultArgs(): Args {
     profile: env.HOLLOW_PROFILE || null,
     profilesDir: env.HOLLOW_PROFILES_DIR || DEFAULT_PROFILES_DIR,
     sessionsDir: env.HOLLOW_SESSIONS_DIR || ".hollow/sessions",
-    maxSteps: 20,
+    maxSteps: envInt("HOLLOW_MAX_STEPS"),
     timeout: 30,
     contextWarn: envInt("HOLLOW_CONTEXT_WARN"),
     confirm: false,
@@ -247,19 +246,29 @@ async function runOnce(args: Args, shell: { session: Session }, credentials: oau
   };
   process.on("SIGINT", onSigint);
   try {
-    if (!args.json) return await runRoomTurn(args, shell.session, credentials, prompt, controller.signal);
+    if (!args.json) return await runSessionTurn(args, shell.session, credentials, prompt, controller.signal);
     const out = new ui.JsonLines();
     const stats = agent.newStats();
     out.emit("turn_start", { session: shell.session.id, text: prompt });
     try {
-      await ui.use(out, () => runRoomTurn(args, shell.session, credentials, prompt, controller.signal, { stats }));
+      await ui.use(out, () => runSessionTurn(args, shell.session, credentials, prompt, controller.signal, { stats }));
     } catch (error) {
-      out.emit("error", { text: isInterrupt(error) ? "interrupted" : errorText(error), stats });
+      if (error instanceof agent.MaxStepsReached) {
+        out.emit("incomplete", {
+          session: shell.session.id,
+          reason: "max_steps",
+          max_steps: error.maxSteps,
+          summary: error.summary,
+          stats,
+        });
+      } else {
+        out.emit("error", { text: isInterrupt(error) ? "interrupted" : errorText(error), stats });
+      }
       throw error;
     }
     const last = shell.session.messages.at(-1);
     const answer = last?.role === "assistant" ? (last.content ?? "") : "";
-    out.emit("done", { session: shell.session.id, speaker: last?.speaker ?? "hollow", answer, stats });
+    out.emit("done", { session: shell.session.id, answer, stats });
   } finally {
     process.off("SIGINT", onSigint);
   }

@@ -68,8 +68,7 @@ test("the API needs the token and a local Host header", async (t) => {
   const { status, body } = await request("GET", "/api/state");
   assert.equal(status, 200);
   assert.deepEqual([body.model, body.profile, body.messages, body.ui], ["fake", "default", [], "builtin"]);
-  assert.deepEqual(body.participants.map((p: { name: string }) => p.name), ["hollow", "claude", "agy"]);
-  assert.equal(body.default_agent, "hollow");
+  assert.deepEqual(body.delegates.map((p: { name: string }) => p.name), ["claude", "agy"]);
 });
 
 test("a turn streams events and saves the session", async (t) => {
@@ -86,8 +85,8 @@ test("a turn streams events and saves the session", async (t) => {
   assert.match(busy.body.error, /busy/);
   assert.equal((await request("POST", "/api/send", { text: "again" })).status, 409);
   await app.running;
-  assert.deepEqual(events.map((event) => event.type), ["turn_start", "speaker", "tool_call", "tool_result", "text", "text_end", "idle"]);
-  assert.match(events[3].result, /hi/);
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "text", "text_end", "idle"]);
+  assert.match(events[2].result, /hi/);
   const state = (await request("GET", "/api/state")).body;
   assert.equal(state.busy, false);
   assert.equal(state.session.saved, true);
@@ -251,6 +250,90 @@ test("the poller notices edits on its own", async (t) => {
   assert.deepEqual(events, [{ type: "ui_changed" }]);
 });
 
+test("the profile's ui/custom.css and ui/custom.js layer onto the built-in page without forking index.html", async (t) => {
+  const { root, profile, request } = await setup(t);
+  fs.writeFileSync(path.join(root, "secret.txt"), "secret");
+  assert.equal((await request("GET", "/_custom/custom.css")).status, 404);
+
+  const uiDir = path.join(profile, "ui");
+  fs.mkdirSync(uiDir, { recursive: true });
+  fs.writeFileSync(path.join(uiDir, "custom.css"), "body { border-top: 2px solid red; }");
+
+  const cssOnly = await request("GET", "/");
+  assert.equal(cssOnly.status, 200);
+  assert.match(cssOnly.body, /<title>hollow<\/title>/);
+  assert.match(cssOnly.body, /<link rel="stylesheet" href="\/_custom\/custom\.css"><\/head>/i);
+  assert.doesNotMatch(cssOnly.body, /\/_custom\/custom\.js/);
+  assert.equal((await request("GET", "/api/state")).body.ui, "layered");
+
+  const cssFile = await request("GET", "/_custom/custom.css");
+  assert.equal(cssFile.status, 200);
+  assert.match(String(cssFile.headers["content-type"]), /text\/css/);
+  assert.match(cssFile.body, /border-top: 2px solid red/);
+
+  // traversal out of ui/ via /_custom/ is blocked
+  for (const probe of ["/_custom/../../secret.txt", "/_custom/%2e%2e/%2e%2e/secret.txt"]) {
+    const blocked = await request("GET", probe);
+    assert.equal(blocked.status, 404, probe);
+    assert.doesNotMatch(String(blocked.body), /secret/);
+  }
+
+  // /_safe/ stays completely free of custom layers and live reload
+  const safe = await request("GET", "/_safe/");
+  assert.doesNotMatch(safe.body, /\/_custom\//);
+  assert.doesNotMatch(safe.body, /live\.js/);
+
+  // adding custom.js + sibling asset
+  fs.writeFileSync(path.join(uiDir, "custom.js"), "window.__customLoaded = true;");
+  fs.writeFileSync(path.join(uiDir, "helper.js"), "export const x = 1;");
+  const both = await request("GET", "/");
+  assert.match(both.body, /<script src="\/_custom\/custom\.js"><\/script><script src="\/_hollow\/live\.js"><\/script><\/body>/i);
+  assert.equal((await request("GET", "/_custom/helper.js")).body, "export const x = 1;");
+
+  // built-in page includes the safe widget compose bridge
+  assert.match(both.body, /hollow-compose/);
+  assert.match(both.body, /layered UI/);
+
+  // adding ui/index.html switches to full profile override and disables /_custom/
+  fs.writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><html><body>full</body></html>");
+  assert.equal((await request("GET", "/api/state")).body.ui, "profile");
+  assert.equal((await request("GET", "/_custom/custom.css")).status, 404);
+});
+
+test("ui edits during a busy turn emit ui_pending once and defer ui_changed until after idle", async (t) => {
+  const { app, profile, request } = await setup(t);
+  const uiDir = path.join(profile, "ui");
+  fs.mkdirSync(uiDir, { recursive: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+
+  fakeChat(t, async () => {
+    fs.writeFileSync(path.join(uiDir, "custom.css"), "body { color: red; }");
+    app.checkUi();
+    fs.writeFileSync(path.join(uiDir, "custom.js"), "console.log('hi');");
+    app.checkUi();
+    await hold;
+    return { content: "styled" };
+  });
+
+  const events = record(app, t);
+  assert.equal((await request("POST", "/api/send", { text: "style the ui" })).status, 202);
+  while (!events.some((event) => event.type === "ui_pending")) await wait(10);
+
+  // while busy: exactly one ui_pending and no ui_changed yet
+  assert.equal(events.filter((event) => event.type === "ui_pending").length, 1);
+  assert.equal(events.filter((event) => event.type === "ui_changed").length, 0);
+
+  release();
+  await app.running;
+
+  // after the turn ends: ui_changed fires once, strictly after idle
+  const types = events.map((event) => event.type);
+  assert.equal(types.filter((type) => type === "ui_changed").length, 1);
+  assert.ok(types.indexOf("idle") < types.indexOf("ui_changed"));
+  assert.match((await request("GET", "/_hollow/live.js")).body, /ui_pending/);
+});
+
 test("switching profiles switches the page", async (t) => {
   const { app, root, request } = await setup(t);
   const other = path.join(root, "profiles", "fancy", "ui");
@@ -357,4 +440,33 @@ test("--json: a sub-agent's events carry its id too", async () => {
     { type: "tool_call", name: "bash", detail: "ls", task: "t1" },
     { type: "task_end", task: "t1" },
   ]);
+});
+
+test("reaching max_steps emits an incomplete event, keeps summary, and lets a follow-up continue", async (t) => {
+  const { app, request } = await setup(t);
+  app.args.maxSteps = 1;
+  fakeChat(
+    t,
+    { tool_calls: [toolCall("c1", "echo step1")] },
+    { content: "Done: step1. Remaining: step2. Next: run step2." },
+    { content: "Finished step2." },
+  );
+  const events = record(app, t);
+  assert.equal((await request("POST", "/api/send", { text: "big job" })).status, 202);
+  await app.running;
+  const incomplete = events.find((event) => event.type === "incomplete");
+  assert.deepEqual(incomplete, {
+    type: "incomplete",
+    reason: "max_steps",
+    max_steps: 1,
+    summary: "Done: step1. Remaining: step2. Next: run step2.",
+  });
+  assert.equal(events.some((event) => event.type === "error"), false);
+  const state = (await request("GET", "/api/state")).body;
+  assert.match(state.messages.at(-1).content, /Done: step1[\s\S]*max_steps=1/);
+
+  assert.equal((await request("POST", "/api/send", { text: "continue" })).status, 202);
+  await app.running;
+  const resumed = (await request("GET", "/api/state")).body;
+  assert.equal(resumed.messages.at(-1).content, "Finished step2.");
 });

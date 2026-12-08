@@ -16,7 +16,6 @@ export interface Frontend {
   confirm(signal?: AbortSignal): Promise<boolean>; // may the tool call just shown run?
   toolResult(name: string, result: string): void;
   notice(text: string): void; // a status line from the harness
-  speaker?(name: string, first: boolean): void; // group chat: this agent speaks next (first: it answers the user)
   /**
    * A sub-agent starts (hollow's task tool, or a sub-agent another agent's CLI runs). Everything it does goes
    * to the front end returned, so the user can watch it, until close(). See subagent() for front ends without it.
@@ -138,10 +137,6 @@ export class Console implements Frontend {
     eprint(`[${text}]`);
   }
 
-  speaker(name: string, first: boolean): void {
-    if (name !== "hollow" || !first) eprint(`\n── ${name} ──`);
-  }
-
   subagent(title: string): Subagent {
     eprint(`\n┌─ task: ${shortTitle(title)}`);
     return new ConsoleTask(this);
@@ -234,10 +229,6 @@ export class JsonLines implements Subagent {
 
   notice(text: string): void {
     this.emit("notice", { text });
-  }
-
-  speaker(name: string): void {
-    this.emit("speaker", { name });
   }
 }
 

@@ -240,6 +240,60 @@ test("the step limit stops a turn and keeps its progress", async (t) => {
   assert.equal(messages.at(-1)!.content, "[hollow: turn stopped early: stopped after max_steps=2]");
 });
 
+test("max_steps requests a tool-free wrap-up summary and throws MaxStepsReached", async (t) => {
+  const calls = fakeChat(
+    t,
+    { tool_calls: [toolCall("a", "echo step1")] },
+    { content: "Done: ran step1.\nRemaining: step2.\nNext: run step2." },
+  );
+  const messages: Message[] = [{ role: "system", content: "sys" }];
+  let caught: unknown;
+  await capture(async () => {
+    try {
+      await agent.runTurn(messages, "do work", { ...opts, maxSteps: 1 });
+    } catch (error) {
+      caught = error;
+    }
+  });
+  assert.ok(caught instanceof agent.MaxStepsReached);
+  assert.equal(caught.maxSteps, 1);
+  assert.match(caught.summary, /Done: ran step1/);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].options.tools, []);
+  assert.match(messages.at(-1)!.content!, /Done: ran step1[\s\S]*\[hollow: turn stopped early: stopped after max_steps=1\]/);
+});
+
+test("task with readonly=true filters write/edit tools for hollow sub-agents", async (t) => {
+  const seenTools: string[][] = [];
+  const calls = fakeChat(
+    t,
+    { tool_calls: [{ id: "t1", type: "function", function: { name: "task", arguments: JSON.stringify({ prompt: "inspect", readonly: true }) } }] },
+    (_, options) => {
+      seenTools.push(options.tools!.map((spec) => spec.function.name));
+      return { content: "inspected" };
+    },
+    { content: "all set" },
+  );
+  const writeSpec = { type: "function" as const, function: { name: "write", description: "write", parameters: { type: "object" } } };
+  const editSpec = { type: "function" as const, function: { name: "edit", description: "edit", parameters: { type: "object" } } };
+  const readSpec = { type: "function" as const, function: { name: "read", description: "read", parameters: { type: "object" } } };
+  const messages: Message[] = [{ role: "system", content: "sys" }];
+  await capture(() =>
+    agent.runTurn(messages, "check", {
+      ...opts,
+      refresh: async () => ({
+        system: "sys",
+        specs: [...tools.TOOLS, readSpec, writeSpec, editSpec],
+        handlers: { read: () => "ok", write: () => "ok", edit: () => "ok" },
+      }),
+    }),
+  );
+  assert.equal(calls.length, 3);
+  assert.deepEqual(seenTools[0], ["bash", "read", "context"]);
+  assert.match(String(calls[1].messages[0].content), /Read-only task/);
+  assert.equal(messages.at(-1)!.content, "all set");
+});
+
 // ---- HTTP clients ---------------------------------------------------------------------------------
 
 test("chat request: URL, auth header, payload, no reasoning items", async (t) => {

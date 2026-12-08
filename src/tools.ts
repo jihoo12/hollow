@@ -157,7 +157,7 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
   }
 
   const out = ui.current();
-  const detail = name === "bash" ? command : name === "task" && typeof args.prompt === "string" ? args.prompt : rawArgs;
+  const detail = name === "bash" ? command : name === "task" && typeof args.prompt === "string" ? taskDetail(args) : rawArgs;
   out.toolCall(name, detail);
   if (options.confirm && !(await out.confirm(options.signal))) return "[denied by user]";
 
@@ -184,6 +184,15 @@ export async function executeTool(name: string, rawArgs: string, options: Execut
   }
   out.toolResult(name, result);
   return result;
+}
+
+function taskDetail(args: ToolArgs): string {
+  const prompt = String(args.prompt ?? "");
+  const agent = typeof args.agent === "string" && args.agent.trim() && args.agent.trim().toLowerCase() !== "hollow"
+    ? args.agent.trim().toLowerCase()
+    : "";
+  const tags = [agent, args.readonly ? "readonly" : ""].filter(Boolean);
+  return tags.length ? `[${tags.join(" · ")}] ${prompt}` : prompt;
 }
 
 function jsonSafe(_key: string, value: unknown): unknown {

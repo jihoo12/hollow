@@ -19,7 +19,7 @@ src/
   context.ts   # the context tool the AI uses to edit its own context
   checkpoints.ts # profile snapshots before each turn, /diff and /undo
   evals.ts     # --eval: run task files against profiles
-  room.ts      # group chat: routing @mentions, running the claude and agy CLIs
+  delegates.ts # external CLI delegates (claude, agy) invoked by hollow's task tool
   tools.ts     # bash tool, loading and running profile tools
   profiles.ts  # profiles and the system prompt
   llm.ts       # Chat Completions client, streaming, retries
@@ -80,7 +80,7 @@ profiles/
     ui/              # optional: the AI's own web UI (served by --web instead of the built-in page)
 ```
 
-- **Every word the harness says to a model is in the profile.** The system prompt is the profile's `PROMPT.md` and nothing else; the harness only fills in `{{placeholders}}` (`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `profile_errors`). The other texts are in `prompts/`: `subagent.md` (added to a `task` sub-agent's system prompt), `recovery.md` (when the context overflows; `{{index}}`), `context-warn.md` (the pruning reminder; `{{tokens}}`) and `room.md` (what claude and agy are told; `{{name}}`, `{{others}}`). A missing file means nothing is said. Tool descriptions (`bash`, `context`, `task`) stay in the code, as part of each tool's definition.
+- **Every word the harness says to a model is in the profile.** The system prompt is the profile's `PROMPT.md` and nothing else; the harness only fills in `{{placeholders}}` (`profile`, `profile_dir`, `profiles_dir`, `core_dir`, `web_dir`, `node_version`, `evals_readme`, `delegates`, `profile_errors`). The other texts are in `prompts/`: `subagent.md` (added to a `task` sub-agent's system prompt), `delegate.md` (prepended when delegating a `task` to `claude` or `agy`; `{{name}}`, `{{mode}}`), `recovery.md` (when the context overflows; `{{index}}`), `context-warn.md` (the pruning reminder; `{{tokens}}`) and `max-steps.md` (wrap-up prompt at the step limit; `{{max_steps}}`). A missing file means nothing is said. Tool descriptions (`bash`, `context`, `task`) stay in the code, as part of each tool's definition.
 - A tool file exports `SPEC = {name, description, parameters}` and `run(args, ctx)`, which returns a string or a Promise of one. `ctx` is `{signal, cwd, timeout, log}`: `signal` aborts when the user presses Stop or Ctrl+C (the harness stops waiting even if the tool ignores it), and `log(text)` shows progress to the user without sending it to the model. Files are TypeScript with types stripped, so syntax that needs compiling (enums, namespaces) is reported as an error; `.js` and `.mjs` work too. A tool is imported again whenever its file changes, so a tool the AI writes is usable within the same turn. Files starting with `_` are ignored.
 - The bundled `default` profile comes with `read` (line-numbered, with offset/limit), `write` and `edit` (exact text replacement that refuses ambiguous matches) tools, since editing files through heredocs and `sed` goes wrong often. They are ordinary profile tools, so the AI can change them, and a profile created from scratch doesn't have them. A missing `default` profile starts as a copy of the bundled one.
 - If a tool or `config.json` has an error, it is shown in the system prompt so the AI can fix it. The harness keeps running.
@@ -116,23 +116,15 @@ Ask the AI to change the web UI ("add a dark/light switch", "show token use per 
 - Each profile has its own UI, so `/profile` switches the page too. Remove `ui/` to go back to the built-in page.
 - Pages may not load anything from other origins (a Content-Security-Policy blocks CDNs), so libraries have to be saved into `ui/`. The built-in page bundles [marked](https://github.com/markedjs/marked) (MIT), [D3.js](https://d3js.org/) (ISC, `src/web/d3.min.js`), and [KaTeX](https://katex.org/) (MIT, `src/web/katex.min.js`, `katex.min.css`, `fonts/*.woff2`). Raw inline HTML in Markdown is escaped, while fenced `widget`, `d3`, `html`, and `svg` blocks render live inside opaque-origin `sandbox="allow-scripts"` iframes (no `allow-same-origin`, `default-src 'none'`) with D3.js and theme variables injected — so the AI can build interactive visualizations and mini-apps directly in replies without ever touching the page's command token. KaTeX renders `$...$`, `$$...$$`, `\(...\)`, and `\[...\]` math.
 
-## Group chat: claude and agy
+## Delegating to claude and agy
 
-If the `claude` (Claude Code) or `agy` command is installed, those agents can join the conversation, which works like a group chat: in the REPL, in `--json`, and in the web UI, where each reply shows who wrote it.
+hollow always owns the conversation end-to-end. If the `claude` (Claude Code) or `agy` CLI is installed, hollow can delegate self-contained sub-tasks to them autonomously through its `task` tool (`agent: "claude" | "agy"`, optional `readonly: true` for plan/sandbox reviews and research):
 
-```text
-> @claude look at the failing test         # claude answers
-> @agy do you agree?                       # agy answers
-> and the README?                          # no mention: agy, the agent you addressed last, answers
-> @all which approach is simpler?          # everyone answers in turn
-```
-
-- They run through their own command-line tools (`claude -p` and `agy -p` with stream-json output), so they use your own sign-in for those services. Their text and tool calls stream into hollow as they happen, and Stop ends them.
-- **One record, compressed for everyone.** The session's conversation is the chat's only record, and hollow's model keeps it small with its `context` tool. claude and agy keep no conversation of their own: every call starts their CLI afresh with `prompts/room.md` and a brief of the record, as `[name]: text`, the newest messages that fit `"brief_tokens"` in the profile's `config.json` (default 12000), with hollow's context notes as `[summary]: …`. So what hollow prunes or folds is gone for everyone, and no agent's history grows out of sight. Only what was said goes in, not the commands behind it, with long messages cut, since every agent works in the same folder and can look for itself.
-- agy runs commands in a sandbox that sees only the workspace, so hollow passes `--add-dir` with the folder of the Node.js running hollow when that is under your home folder (nvm, fnm, volta and the like). Give it other folders with `"args": ["--add-dir", "..."]`. hollow's own model sees the other agents' replies the same way.
-- An agent that writes `@name` in its reply hands over to that agent, up to 4 hand-offs per message (`"handoffs"` in the profile's `config.json`).
-- Settings go in the profile's `config.json`: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. hollow adds no permission flags, so each CLI's own permission settings decide what it may run. For example, `claude -p` runs only the tools its settings allow: add `"args": ["--permission-mode", "acceptEdits"]` or an `--allowedTools` list if you want it to do more. hollow reports tools it was refused.
-- `/agents` lists who is in the chat and who answers by default.
+- External delegates run through their own command-line tools (`claude -p` and `agy -p` with stream-json output), using your own sign-in for those services. Their streamed text and tool calls appear live inside the `task` sub-agent panel, and Stop kills their process group cleanly.
+- Only the delegate's final report comes back as the `task` tool result, so hollow inspects, verifies, and integrates the work itself instead of handing off control of the conversation.
+- `agy` runs commands in a sandbox that sees only the workspace, so hollow passes `--add-dir` with the folder of the Node.js running hollow when that is under your home folder (nvm, fnm, volta and the like). Give it other folders with `"args": ["--add-dir", "..."]`.
+- Configure delegate CLIs in the profile's `config.json`: `"agents": {"claude": {"command": "claude", "model": "...", "args": [...]}, "agy": {...}}`. When `readonly: true` is requested, hollow passes `--permission-mode plan` (for `claude`) or `--mode plan --sandbox` (for `agy`).
+- `/agents` lists which delegate agents are available and configured.
 
 ## Context management (by the AI)
 
@@ -186,7 +178,7 @@ The server listens on 127.0.0.1 only (port 8765 by default, `--port` or `HOLLOW_
 
 ## Tool execution and reliability
 
-`--confirm` asks before each `bash` command. `--timeout` defaults to 30 seconds per command; on timeout, background processes the command started are killed too. Commands get an empty stdin, stderr is merged into stdout in order, and long output keeps its head and tail with the middle cut. `--max-steps` defaults to 20 steps per turn.
+`--confirm` asks before each `bash` command. `--timeout` defaults to 30 seconds per command; on timeout, background processes the command started are killed too. Commands get an empty stdin, stderr is merged into stdout in order, and long output keeps its head and tail with the middle cut. `--max-steps` defaults to `0` (unlimited) for normal turns, and `50` for unattended `--eval` runs (set `--max-steps N` or `"max_steps"` in `config.json` to cap a turn; hitting the cap saves a wrap-up summary and can be resumed with `/continue`).
 
 Model output is streamed as it arrives. 429, 5xx and network errors are retried with backoff, up to 4 attempts (never once output has started), and a server that stays silent for 2 minutes counts as a network error. If a turn is stopped by Ctrl+C, an error or the step limit, the progress so far is saved (tool calls that never ran are marked as interrupted) and you return to the REPL; say "continue" to pick up. A turn in which the model never answered is not saved.
 

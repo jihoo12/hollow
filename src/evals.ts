@@ -15,7 +15,7 @@ import * as agent from "./agent.ts";
 import * as llm from "./llm.ts";
 import type * as oauth from "./oauth.ts";
 import { loadSystemPrompt, makePrompts, makeRefresh, PROFILE_NAME } from "./profiles.ts";
-import { authModeOf, contextWarn, sessionEffort, sessionModel } from "./sessions.ts";
+import { authModeOf, contextWarn, sessionEffort, sessionMaxSteps, sessionModel } from "./sessions.ts";
 import { newSession, writeJson } from "./storage.ts";
 import { runBash } from "./tools.ts";
 import type { Args } from "./types.ts";
@@ -23,6 +23,7 @@ import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 
 export const SETUP_TIMEOUT = 120;
+export const DEFAULT_EVAL_MAX_STEPS = 50;
 
 export interface Task {
   name: string;
@@ -122,7 +123,7 @@ async function runOne(
           apiKey: args.apiKey,
           model: sessionModel(profileArgs, authMode, session),
           effort: sessionEffort(profileArgs, session),
-          maxSteps: args.maxSteps,
+          maxSteps: sessionMaxSteps(profileArgs, session, DEFAULT_EVAL_MAX_STEPS),
           timeout: args.timeout,
           credentials,
           refresh: makeRefresh(profileArgs, session),

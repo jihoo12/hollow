@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildInitialMessages, type Refresh } from "./agent.ts";
+import { listDelegatesFrom } from "./delegates.ts";
 import { loadTools } from "./tools.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -31,8 +32,8 @@ export function renderTemplate(text: string, vars: Record<string, string>): stri
 
 /**
  * Everything the harness says to a model comes from the profile: PROMPT.md is the system prompt, and
- * prompts/<name>.md are the situational texts (subagent, recovery, context-warn, room). A missing file means
- * nothing is said.
+ * prompts/<name>.md are the situational texts (subagent, delegate, recovery, context-warn, max-steps).
+ * A missing file means nothing is said.
  */
 export type PromptFn = (name: string, vars?: Record<string, string>) => string;
 
@@ -41,13 +42,16 @@ export function profilePrompt(profile: string, name: string, vars: Record<string
   return isFile(file) ? renderTemplate(fs.readFileSync(file, "utf8"), vars).trim() : "";
 }
 
-/** The profile's prompts/*.md, for the agent loop and the group chat. */
+/** The profile's prompts/*.md, for the agent loop and delegated tasks. */
 export function makePrompts(args: ProfileArgs, session?: Session | null): PromptFn {
   return (name, vars) => profilePrompt(profileDir(args, session), name, vars);
 }
 
 /** The values PROMPT.md can use. */
 export function promptVars(profile: string, profilesDir: string, errors: string[]): Record<string, string> {
+  const available = listDelegatesFrom(readConfig(profile).config)
+    .filter((item) => item.available)
+    .map((item) => (item.model ? `${item.name} (${item.model})` : item.name));
   return {
     profile: path.basename(profile),
     profile_dir: profile,
@@ -56,6 +60,7 @@ export function promptVars(profile: string, profilesDir: string, errors: string[
     web_dir: WEB_DIR,
     evals_readme: path.join(path.dirname(CORE_DIR), "evals", "README.md"),
     node_version: process.versions.node,
+    delegates: available.length ? available.join(", ") : "none installed",
     profile_errors: errors.length ? "Fix these profile errors:\n" + errors.map((error) => `- ${error}`).join("\n") : "",
   };
 }
@@ -107,6 +112,21 @@ function isFile(file: string): boolean {
 export function profileUiDir(profile: string): string | null {
   const dir = path.join(profile, "ui");
   return isFile(path.join(dir, "index.html")) ? dir : null;
+}
+
+export interface ProfileUiLayer {
+  dir: string;
+  css: boolean;
+  js: boolean;
+}
+
+/** Optional ui/custom.css and/or ui/custom.js layered onto the built-in page (when ui/index.html is absent). */
+export function profileUiLayer(profile: string): ProfileUiLayer | null {
+  const dir = path.join(profile, "ui");
+  if (isFile(path.join(dir, "index.html"))) return null;
+  const css = isFile(path.join(dir, "custom.css"));
+  const js = isFile(path.join(dir, "custom.js"));
+  return css || js ? { dir, css, js } : null;
 }
 
 export function readConfig(profile: string): { config: Record<string, unknown>; error: string | null } {

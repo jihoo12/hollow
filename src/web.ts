@@ -12,18 +12,18 @@ import http from "node:http";
 import path from "node:path";
 
 import { interrupt, isInterrupt } from "./abort.ts";
-import { buildInitialMessages } from "./agent.ts";
+import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import * as context from "./context.ts";
 import * as oauth from "./oauth.ts";
 import {
-  applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName, profileUiDir, WEB_DIR,
+  applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName, profileUiDir,
+  profileUiLayer, type ProfileUiLayer, WEB_DIR,
 } from "./profiles.ts";
 import {
   activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
-  sessionEffort, sessionModel, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, undoProfile,
 } from "./sessions.ts";
 import * as checkpoints from "./checkpoints.ts";
-import { participants, room, runRoomTurn } from "./room.ts";
 import { listSessions } from "./storage.ts";
 import type { Args, Message, Session } from "./types.ts";
 import { errorText, isRecord } from "./types.ts";
@@ -57,12 +57,43 @@ const TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-/** Injected into served pages: reloads the page when the profile's UI files change. */
+/** Injected into served pages: reloads when UI files change (waiting until any active turn finishes). */
 export const LIVE_SCRIPT = `(() => {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
   if (fromHash) sessionStorage.setItem("hollow-token", fromHash);
   const token = sessionStorage.getItem("hollow-token");
   if (!token) return;
+  let banner = null;
+  function showBanner(text, reloadable) {
+    if (!document.body) return;
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "hollow-live-banner";
+      banner.style.cssText =
+        "position:fixed;right:16px;bottom:16px;z-index:9999;display:flex;align-items:center;gap:10px;" +
+        "padding:8px 12px;border-radius:10px;border:1px solid rgba(128,128,128,.35);" +
+        "background:var(--panel,#1c1c1e);color:var(--text,#f2f2f7);font:12.5px/1.4 system-ui,sans-serif;" +
+        "box-shadow:0 8px 24px rgba(0,0,0,.22)";
+      document.body.appendChild(banner);
+    }
+    banner.replaceChildren();
+    const label = document.createElement("span");
+    label.textContent = text;
+    banner.appendChild(label);
+    if (reloadable) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Reload";
+      btn.style.cssText =
+        "padding:3px 9px;border-radius:7px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;font:inherit";
+      btn.onclick = () => location.reload();
+      banner.appendChild(btn);
+    }
+  }
+  function hasUnsentDraft() {
+    const el = document.activeElement;
+    return !!(el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type === "text")) && el.value.trim());
+  }
   let delay = 1000;
   async function listen() {
     try {
@@ -80,7 +111,13 @@ export const LIVE_SCRIPT = `(() => {
           while ((end = buffer.indexOf("\\n\\n")) >= 0) {
             const block = buffer.slice(0, end);
             buffer = buffer.slice(end + 2);
-            if (block.startsWith("data: ") && JSON.parse(block.slice(6)).type === "ui_changed") location.reload();
+            if (!block.startsWith("data: ")) continue;
+            const event = JSON.parse(block.slice(6));
+            if (event.type === "ui_pending") showBanner("UI updated — will reload after turn", false);
+            else if (event.type === "ui_changed") {
+              if (hasUnsentDraft()) showBanner("UI updated", true);
+              else location.reload();
+            }
           }
         }
       }
@@ -210,10 +247,6 @@ export class WebFrontend implements ui.Subagent {
     this.emit("notice", { text });
   }
 
-  speaker(name: string): void {
-    this.emit("speaker", { name });
-  }
-
   subagent(title: string): ui.Subagent {
     const id = crypto.randomBytes(6).toString("hex");
     this.emit("task_start", { id, title });
@@ -299,6 +332,21 @@ export function resolveStatic(root: string, urlPath: string): string | null {
   }
 }
 
+export function injectUiLayer(html: string, layer: ProfileUiLayer): string {
+  let result = html;
+  if (layer.css) {
+    const link = '<link rel="stylesheet" href="/_custom/custom.css">';
+    const headEnd = result.toLowerCase().lastIndexOf("</head>");
+    result = headEnd >= 0 ? result.slice(0, headEnd) + link + result.slice(headEnd) : link + result;
+  }
+  if (layer.js) {
+    const script = '<script src="/_custom/custom.js"></script>';
+    const bodyEnd = result.toLowerCase().lastIndexOf("</body>");
+    result = bodyEnd >= 0 ? result.slice(0, bodyEnd) + script + result.slice(bodyEnd) : result + script;
+  }
+  return result;
+}
+
 export function injectLiveReload(html: string): string {
   const tag = '<script src="/_hollow/live.js"></script>';
   const at = html.toLowerCase().lastIndexOf("</body>");
@@ -320,6 +368,7 @@ export class WebApp {
   running: Promise<void> = Promise.resolve();
   server: http.Server | null = null;
   private uiSignature = "";
+  private uiPending = false;
   private poller: NodeJS.Timeout | undefined;
 
   constructor(args: Args, credentials: oauth.Credentials | null, session: Session) {
@@ -342,7 +391,7 @@ export class WebApp {
       efforts: [...EFFORT_LEVELS],
       profile: current,
       profiles: profiles.length ? profiles : [current],
-      ui: this.uiRoot() === WEB_DIR ? "builtin" : "profile",
+      ui: this.uiMode(),
       auth_mode: this.authMode,
       confirm: args.confirm,
       context_tokens: context.estimateTokens(session.messages),
@@ -353,8 +402,7 @@ export class WebApp {
       sessions: listSessions(args.sessionsDir).map(sessionSummary),
       busy: this.busy,
       pending_confirm: this.hub.confirmId,
-      participants: participants(args, session),
-      default_agent: room(session).last,
+      delegates: sessionDelegates(args, session),
     };
   }
 
@@ -394,12 +442,49 @@ export class WebApp {
     }
   }
 
-  /** Tell open pages to reload if the UI they were served from changed. */
-  checkUi(): void {
+  /** Optional ui/custom.css and/or ui/custom.js layered onto the built-in page. */
+  uiLayer(): ProfileUiLayer | null {
+    try {
+      return profileUiLayer(profileDir(this.args, this.session));
+    } catch {
+      return null;
+    }
+  }
+
+  uiMode(): "builtin" | "layered" | "profile" {
+    if (this.uiRoot() !== WEB_DIR) return "profile";
+    return this.uiLayer() ? "layered" : "builtin";
+  }
+
+  private currentUiSignature(): string {
     const root = this.uiRoot();
-    const signature = folderSignature(root === WEB_DIR ? null : root);
-    if (this.uiSignature && signature !== this.uiSignature) this.hub.broadcast("ui_changed");
+    if (root !== WEB_DIR) return `profile:${folderSignature(root)}`;
+    const layer = this.uiLayer();
+    if (layer) return `layered:${folderSignature(layer.dir)}`;
+    return "builtin";
+  }
+
+  /** Tell open pages to reload if the UI changed; defer reloads while a turn is running. */
+  checkUi(): void {
+    const signature = this.currentUiSignature();
+    if (!this.uiSignature) {
+      this.uiSignature = signature;
+      return;
+    }
+    if (signature === this.uiSignature) {
+      this.uiPending = false;
+      return;
+    }
+    if (this.busy) {
+      if (!this.uiPending) {
+        this.uiPending = true;
+        this.hub.broadcast("ui_pending");
+      }
+      return;
+    }
     this.uiSignature = signature;
+    this.uiPending = false;
+    this.hub.broadcast("ui_changed");
   }
 
   // ---- turns ------------------------------------------------------------------------------------
@@ -421,17 +506,22 @@ export class WebApp {
     this.hub.startTurn(text, from);
     try {
       await ui.use(new WebFrontend(this.hub), () =>
-        runRoomTurn(this.args, this.session, this.credentials, text, signal, {
+        runSessionTurn(this.args, this.session, this.credentials, text, signal, {
           from: from ?? undefined,
           onProfileChange: (files) => this.hub.emit("profile_changed", { files }),
         }),
       );
     } catch (error) {
-      if (!isInterrupt(error)) this.hub.emit("error", { text: errorText(error) });
+      if (error instanceof MaxStepsReached) {
+        this.hub.emit("incomplete", { reason: "max_steps", max_steps: error.maxSteps, summary: error.summary });
+      } else if (!isInterrupt(error)) {
+        this.hub.emit("error", { text: errorText(error) });
+      }
     } finally {
       this.busy = false;
       this.controller = null;
       this.hub.endTurn();
+      this.checkUi();
     }
   }
 
@@ -616,10 +706,18 @@ export class WebApp {
     json(response, 404, { error: "Not found." });
   }
 
-  /** Static files: the active UI at /, the built-in page at /_safe/, and the live-reload script. */
+  /** Static files: the active UI at /, layered custom assets at /_custom/, built-in at /_safe/, and live.js. */
   private page(pathname: string, response: http.ServerResponse): void {
     if (pathname === "/_hollow/live.js") {
       return send(response, 200, LIVE_SCRIPT, TYPES[".js"]);
+    }
+    if (pathname.startsWith("/_custom/")) {
+      const layer = this.uiLayer();
+      if (!layer) return json(response, 404, { error: "Not found." });
+      const file = resolveStatic(layer.dir, pathname.slice("/_custom".length));
+      if (file === null) return json(response, 404, { error: "Not found." });
+      const type = TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+      return send(response, 200, fs.readFileSync(file), type);
     }
     if (pathname === "/_safe") {
       response.writeHead(308, { Location: "/_safe/" });
@@ -631,7 +729,12 @@ export class WebApp {
     if (file === null) return json(response, 404, { error: "Not found." });
     const type = TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
     let body: Buffer | string = fs.readFileSync(file);
-    if (!safe && type.startsWith("text/html")) body = injectLiveReload(body.toString("utf8"));
+    if (!safe && type.startsWith("text/html")) {
+      let html = body.toString("utf8");
+      const layer = root === WEB_DIR ? this.uiLayer() : null;
+      if (layer) html = injectUiLayer(html, layer);
+      body = injectLiveReload(html);
+    }
     send(response, 200, body, type);
   }
 

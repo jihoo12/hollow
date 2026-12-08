@@ -13,8 +13,8 @@ export interface Message {
   tool_call_id?: string;
   reasoning_items?: unknown[]; // opaque Responses API items, sent back as they came
   usage?: { input_tokens?: number };
-  speaker?: string; // in a group chat: which agent wrote an assistant message (absent: hollow itself)
-  activity?: ToolActivity[]; // what another agent's tools did while it wrote this message
+  speaker?: string; // which delegate wrote a sub-agent message (or legacy group-chat message)
+  activity?: ToolActivity[]; // what a delegated external agent's tools did while it wrote this message
   subagent?: Message[]; // on a task's tool message: what the sub-agent did, for display
   [key: string]: unknown;
 }
@@ -56,13 +56,7 @@ export interface Session {
   messages: Message[];
   effort?: string;
   profile?: string;
-  room?: Room;
   [key: string]: unknown;
-}
-
-/** Group chat state. The other agents keep no conversation of their own: session.messages is the record. */
-export interface Room {
-  last: string; // the agent the user addressed last
 }
 
 export type TextCallback = (text: string) => void;
@@ -91,7 +85,7 @@ export interface Args {
   profile: string | null;
   profilesDir: string;
   sessionsDir: string;
-  maxSteps: number;
+  maxSteps: number | null;
   timeout: number;
   contextWarn: number | null;
   confirm: boolean;

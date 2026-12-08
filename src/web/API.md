@@ -1,17 +1,23 @@
 # hollow web UI API
 
 This is the contract between a page and `hollow --web`. The built-in page (`index.html` next to this file)
-uses exactly this API. To build your own UI, put it in your profile's `ui/` folder: once `ui/index.html`
+uses exactly this API. To customize the UI without forking `index.html`, put `ui/custom.css` and/or
+`ui/custom.js` in your profile's `ui/` folder (injected into the built-in page; assets in `ui/` are served
+at `/_custom/<path>`). To replace the page completely, put `ui/index.html` in `ui/`: once `ui/index.html`
 exists it is served at `/` instead of the built-in page.
 
 ## Files
 
-- Every file in `ui/` is served at its path (`ui/app.js` → `/app.js`), with no token needed.
-- `/_safe/` always serves the built-in page, whatever `ui/` holds. If a UI breaks, the user can still
-  talk to you there and you can fix it.
+- With `ui/index.html`, every file in `ui/` is served at its path (`ui/app.js` → `/app.js`), with no token needed.
+- Without `ui/index.html`, if `ui/custom.css` or `ui/custom.js` exists, the built-in page is served with
+  `/_custom/custom.css` and `/_custom/custom.js` injected automatically, and any sibling files in `ui/` are
+  served under `/_custom/`.
+- `/_safe/` always serves the unmodified built-in page, whatever `ui/` holds. If a UI or custom script breaks,
+  the user can still talk to you there and you can fix it.
 - Open pages reload by themselves when any file in `ui/` changes: hollow adds
-  `<script src="/_hollow/live.js"></script>` to every HTML page it serves from `ui/`. You don't need to
-  do anything for that, but don't rely on page state surviving an edit.
+  `<script src="/_hollow/live.js"></script>` to every HTML page it serves at `/`. Edits made during a running
+  turn emit `ui_pending` and defer the reload (`ui_changed`) until the turn finishes; if the user is typing a
+  draft, a Reload button is shown instead of discarding their text.
 - Pages are served with this Content-Security-Policy:
   `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'`.
   Inline scripts and styles work. Nothing loads from other origins (no CDNs): to use a library,
@@ -80,25 +86,24 @@ assistant left). If the new turn fails before the model answers, the conversatio
                {"role": "tool", "tool_call_id": "call_1", "content": "...\n[exit_code=0]", "index": 3}],
   "sessions": [{"id": "...", "updated_at": "...", "messages": 4, "preview": "first question"}],
   "busy": false, "pending_confirm": null,
-  "participants": [{"name": "hollow", "available": true, "model": null, "command": ""},
-                   {"name": "claude", "available": true, "model": null, "command": "claude"},
-                   {"name": "agy", "available": false, "model": null, "command": "agy"}],
-  "default_agent": "hollow"
+  "delegates": [{"name": "claude", "available": true, "model": null, "command": "claude"},
+                {"name": "agy", "available": false, "model": null, "command": "agy"}]
 }
 ```
 
-**Group chat.** The conversation can include other agents (`participants`; `available` is false when their
-command isn't installed). A message that @mentions agents (`@claude`, `@agy`, `@hollow`, `@all`) goes to them;
-otherwise `default_agent` answers (the one the user addressed last). Another agent's reply is an assistant
-message with `speaker` (its name) and `activity` (`[{name, detail, result}]`: its tool calls); hollow's own
-messages have no `speaker`. A sub-agent's work is kept for display as `subagent` (a list of messages in the
-same shape): on the `tool` message of hollow's `task` call, or on an `activity` item of claude's Task call.
+**Delegation (`task`).** hollow is always the primary agent answering the user. When external coding CLIs
+(`claude`, `agy`) are installed (`delegates`; `available` is false when their command isn't found), hollow
+can delegate self-contained jobs to them on its own via the `task` tool (`agent: "claude" | "agy"`, optional
+`readonly: true`). A sub-agent's work is kept for display as `subagent` (a list of messages, with `activity`
+items `[{name, detail, result, subagent?}]` for external CLI tool calls) on the `tool` message of hollow's
+`task` call.
 
 `messages` has no system prompt; each message's `index` is its place in the session (the system prompt, when
 there is one, is 0), which `/api/edit` takes. An assistant message's `tool_calls` are
 `{id, type: "function", function: {name, arguments}}` where `arguments` is a JSON string (for bash:
-`{"command": "..."}`); the matching `tool` message carries the output. `ui` is `"profile"` when `ui/` is
-served, `"builtin"` otherwise. `pending_confirm` is the id of a confirm waiting for an answer.
+`{"command": "..."}`); the matching `tool` message carries the output. `ui` is `"profile"` when `ui/index.html`
+is served, `"layered"` when `ui/custom.css`/`ui/custom.js` is injected onto the built-in page, and `"builtin"`
+otherwise. `pending_confirm` is the id of a confirm waiting for an answer.
 
 ## Events
 
@@ -112,7 +117,6 @@ events so far.
 | type | fields | meaning |
 | --- | --- | --- |
 | `turn_start` | `text`, `from`? | a turn began with this user message; with `from`, it replaces the message at that index and everything after |
-| `speaker` | `name` | this agent speaks now (`hollow`, `claude`, `agy`); the events that follow are its own, until the next `speaker` or `idle` |
 | `text` | `text` | a piece of streamed model output |
 | `text_end` | | the streamed output is complete |
 | `message` | `text` | model output that was not streamed |
@@ -124,6 +128,14 @@ events so far.
 | `tool_result` | `name`, `result` | the tool's output |
 | `notice` | `text` | a status line from the harness (retries, "progress saved") |
 | `profile_changed` | `files` | the turn changed the profile: `[{path, status}]` (see `/api/profile_diff`) |
+| `incomplete` | `reason`, `max_steps`, `summary` | the turn hit its step limit (`max_steps`); progress and any wrap-up summary are saved |
 | `error` | `text` | the turn failed |
 | `idle` | | the turn is over: fetch `/api/state` for the saved result |
-| `ui_changed` | | the files in `ui/` changed (the live-reload script reloads the page) |
+| `ui_pending` | | files in `ui/` changed while a turn is running; reload is deferred until `idle` |
+| `ui_changed` | | the files in `ui/` changed and the turn is idle (the live-reload script reloads the page) |
+
+## Interactive widgets
+
+In the built-in page, sandboxed `widget` / `d3` / `html` iframes receive theme updates (`hollow-theme`) and
+can prefill the composer (without auto-sending) via `window.hollow.compose(text, { append })` or
+`parent.postMessage({ type: "hollow-compose", text, append }, "*")`.

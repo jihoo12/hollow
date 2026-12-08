@@ -2,16 +2,35 @@
 
 import { isInterrupt } from "./abort.ts";
 import * as context from "./context.ts";
+import { isExternalAgent, runDelegateTask, type AgentConfig, type ExternalAgent } from "./delegates.ts";
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import type { PromptFn } from "./profiles.ts";
 import * as tools from "./tools.ts";
-import type { Handlers, Message, ToolSpec } from "./types.ts";
+import type { Handlers, Message, ToolArgs, ToolSpec } from "./types.ts";
 import { errorText } from "./types.ts";
 import * as ui from "./ui.ts";
 
 export const DEFAULT_CONTEXT_WARN = 100_000;
+export const DEFAULT_MAX_STEPS = 0; // 0 = unlimited; set --max-steps or config.json "max_steps" to cap a turn
 export const INTERRUPTED_OUTPUT = "[not run: the turn was interrupted]";
+const DEFAULT_MAX_STEPS_PROMPT =
+  "[hollow] You reached the step limit for this turn. Without calling any tools, briefly report:\n" +
+  "- Done: what you completed\n" +
+  "- Remaining: what is still unfinished\n" +
+  "- Next: the concrete first step if the user continues";
+
+/** Thrown when a turn exhausts its step budget, carrying an optional tool-free wrap-up summary. */
+export class MaxStepsReached extends Error {
+  maxSteps: number;
+  summary: string;
+  constructor(maxSteps: number, summary = "") {
+    super(`stopped after max_steps=${maxSteps}`);
+    this.name = "MaxStepsReached";
+    this.maxSteps = maxSteps;
+    this.summary = summary;
+  }
+}
 
 export type Refresh = () => Promise<{ system: string; specs: ToolSpec[]; handlers: Handlers }>;
 
@@ -22,12 +41,12 @@ export const providers = {
 };
 
 /**
- * The conversation as the model receives it. In a group chat, another agent's reply is shown as a user
- * message "[name]: text" (the model didn't write it), and display-only fields are left out.
+ * The conversation as the model receives it, with display-only fields stripped.
+ * Legacy group-chat messages with another speaker are still mapped cleanly if resumed from disk.
  */
 export function modelView(messages: Message[]): Message[] {
   return messages.map((message) => {
-    const { speaker, activity: _activity, subagent: _subagent, ...rest } = message;
+    const { speaker, activity: _activity, subagent: _subagent, draft: _draft, ...rest } = message;
     if (speaker && speaker !== "hollow") return { role: "user", content: `[${speaker}]: ${message.content ?? ""}` };
     return rest;
   });
@@ -50,7 +69,9 @@ export function closeInterruptedTurn(messages: Message[], error: unknown): void 
       if (!answered.has(call.id)) messages.push({ role: "tool", tool_call_id: call.id, content: INTERRUPTED_OUTPUT });
     }
   }
-  messages.push({ role: "assistant", content: `[hollow: turn stopped early: ${stopReason(error)}]` });
+  const note = `[hollow: turn stopped early: ${stopReason(error)}]`;
+  const content = error instanceof MaxStepsReached && error.summary ? `${error.summary}\n\n${note}` : note;
+  messages.push({ role: "assistant", content });
 }
 
 /** The profile's prompts/context-warn.md, appended to tool output once the context is past the warning size. */
@@ -71,13 +92,25 @@ export const TASK_SPEC: ToolSpec = {
   function: {
     name: "task",
     description:
-      "Hand a self-contained job to a sub-agent that starts with a fresh, empty context. It has your tools " +
-      "(except task) and works in the same folder; only its final report comes back, so its searching and reading " +
-      "don't fill your context. It sees nothing of this conversation: describe the job completely (goal, where to " +
-      "look, what to report). Good for broad searches, answering a question about a codebase, or a well-specified change.",
+      "Delegate a self-contained job to a sub-agent that starts with a fresh, empty context and works in the " +
+      "same folder; only its final report comes back so its searching and reading don't fill your context. " +
+      "It sees nothing of this conversation: describe the job completely (goal, relevant files, constraints, " +
+      "and what to report). Defaults to 'hollow' (your own model and tools), or choose 'claude' / 'agy' to " +
+      "delegate to an external coding agent when an independent perspective, review, or heavy sub-task helps.",
     parameters: {
       type: "object",
-      properties: { prompt: { type: "string", description: "The complete job description." } },
+      properties: {
+        prompt: { type: "string", description: "The complete, self-contained job description." },
+        agent: {
+          type: "string",
+          enum: ["hollow", "claude", "agy"],
+          description: "Which agent runs this task (default: 'hollow').",
+        },
+        readonly: {
+          type: "boolean",
+          description: "If true, run in read-only/plan mode without editing files (ideal for reviews or research).",
+        },
+      },
       required: ["prompt"],
     },
   },
@@ -149,6 +182,35 @@ async function recoverContext(messages: Message[], send: Send, options: TurnOpti
   out.notice(`context pruned: ~${before.toLocaleString("en-US")} -> ~${after.toLocaleString("en-US")} tokens`);
 }
 
+async function wrapUpMaxSteps(messages: Message[], send: Send, maxSteps: number, options: TurnOptions): Promise<string> {
+  const promptText = (options.prompt ?? noPrompts)("max-steps", { max_steps: String(maxSteps) }) || DEFAULT_MAX_STEPS_PROMPT;
+  const view: Message[] = [...messages, { role: "user", content: promptText }];
+  const out = ui.current();
+  let streamed = false;
+  try {
+    const reply = await send(view, [], (text) => {
+      streamed = true;
+      out.text(text);
+    });
+    const text = String(reply.content ?? "").trim();
+    if (text && !streamed) out.message(text);
+    if (options.stats) {
+      options.stats.steps++;
+      options.stats.inputTokens += reply.usage?.input_tokens ?? 0;
+    }
+    return text;
+  } catch (error) {
+    if (isInterrupt(error)) throw error;
+    return "";
+  } finally {
+    if (streamed) out.textEnd();
+  }
+}
+
+export interface DelegateAccess {
+  config: (name: ExternalAgent) => AgentConfig;
+}
+
 export interface TurnOptions {
   baseUrl: string;
   apiKey: string;
@@ -167,8 +229,10 @@ export interface TurnOptions {
   stats?: TurnStats;
   /** 0 for the user's turn, 1 inside a task (which can't start another). */
   depth?: number;
-  /** The profile's prompts/<name>.md (subagent, recovery, context-warn). */
+  /** The profile's prompts/<name>.md (subagent, delegate, recovery, context-warn, max-steps). */
   prompt?: PromptFn;
+  /** External coding agents (claude, agy) that the task tool may delegate to. */
+  delegates?: DelegateAccess;
 }
 
 /** What a sub-agent did, kept on the task's tool message for display: no opaque or model-only fields. */
@@ -180,29 +244,60 @@ export function subagentLog(messages: Message[]): Message[] {
 }
 
 /**
- * Run a sub-agent for the task tool and return its report. The user watches it through ui.subagent(); what
- * it did is handed to keep(). Interrupts propagate; other failures are reported.
+ * Run a sub-agent for the task tool (hollow itself, or an external delegate claude/agy) and return its report.
+ * The user watches it through ui.subagent(); what it did is handed to keep(). Interrupts propagate; other
+ * failures are reported back to hollow so it can adapt.
  */
 async function runTask(
-  prompt: string, system: string, options: TurnOptions, keep: (log: Message[]) => void,
+  args: ToolArgs, system: string, options: TurnOptions, keep: (log: Message[]) => void,
 ): Promise<string> {
+  const prompt = typeof args.prompt === "string" ? args.prompt : "";
   if (!prompt.trim()) return "[error] 'prompt' must describe the job";
-  const note = (options.prompt ?? noPrompts)("subagent");
+  const target = typeof args.agent === "string" && args.agent.trim() ? args.agent.trim().toLowerCase() : "hollow";
+  const readonly = Boolean(args.readonly);
+
+  if (target !== "hollow") {
+    if (!isExternalAgent(target)) {
+      return `[error] unknown agent '${target}'. Choose 'hollow', 'claude', or 'agy'.`;
+    }
+    const config: AgentConfig = options.delegates?.config(target) ?? { command: target, model: null, args: [] };
+    const note = (options.prompt ?? noPrompts)("delegate", {
+      name: target,
+      mode: readonly ? "read-only (do not modify files)" : "read-write",
+    });
+    return runDelegateTask(target, prompt, {
+      config,
+      cwd: options.cwd ?? process.cwd(),
+      readonly,
+      note,
+      signal: options.signal,
+      keep,
+    });
+  }
+
+  const baseNote = (options.prompt ?? noPrompts)("subagent");
+  const readonlyNote = readonly ? "Read-only task: do not modify files; inspect and report only." : "";
+  const note = [baseNote, readonlyNote].filter(Boolean).join("\n\n");
   const withNote = (text: string) => [text, note].filter(Boolean).join("\n\n");
   const messages: Message[] = buildInitialMessages(withNote(system));
   const start = messages.length;
   const parent = options.refresh;
   const refresh: Refresh | undefined = parent && (async () => {
     const loaded = await parent();
-    return { ...loaded, system: loaded.system ? withNote(loaded.system) : "" };
+    if (!readonly) return { ...loaded, system: loaded.system ? withNote(loaded.system) : "" };
+    const specs = loaded.specs.filter((spec) => spec.function.name !== "write" && spec.function.name !== "edit");
+    const handlers = Object.fromEntries(Object.entries(loaded.handlers).filter(([name]) => name !== "write" && name !== "edit"));
+    return { system: loaded.system ? withNote(loaded.system) : "", specs, handlers };
   });
-  const view = ui.subagent(ui.current(), prompt);
+  const title = readonly ? `readonly: ${prompt}` : prompt;
+  const view = ui.subagent(ui.current(), title);
   try {
     await ui.use(view, () => runTurn(messages, prompt, { ...options, refresh, depth: 1 }));
   } catch (error) {
     if (isInterrupt(error)) throw error;
+    const summary = error instanceof MaxStepsReached && error.summary ? error.summary : "";
     const kept = messages.at(-1)?.content?.startsWith("[hollow: turn stopped early") ? messages.slice(0, -1) : messages;
-    const partial = taskReport(kept, start);
+    const partial = summary || taskReport(kept, start);
     return `[task stopped early: ${stopReason(error)}]` + (partial ? `\nIts last words:\n${partial}` : "");
   } finally {
     view.close();
@@ -218,7 +313,7 @@ async function runTask(
  * (with the turn marked as stopped) and the error is re-thrown, so callers may still save it.
  */
 export async function runTurn(messages: Message[], userInput: string | null, options: TurnOptions): Promise<void> {
-  const { maxSteps = 20, timeout = 30, confirm = false, credentials = null, effort = null, refresh, signal } = options;
+  const { maxSteps = DEFAULT_MAX_STEPS, timeout = 30, confirm = false, credentials = null, effort = null, refresh, signal } = options;
   const depth = options.depth ?? 0;
   const stats = options.stats;
   const contextWarn = options.contextWarn ?? DEFAULT_CONTEXT_WARN;
@@ -238,8 +333,8 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
   const out = ui.current();
 
   try {
-    if (userInput !== null) messages.push({ role: "user", content: userInput }); // null: answer what's there (a hand-off)
-    for (let step = 0; step < maxSteps; step++) {
+    if (userInput !== null) messages.push({ role: "user", content: userInput });
+    for (let step = 0; maxSteps <= 0 || step < maxSteps; step++) {
       if (refresh) {
         const loaded = await refresh();
         stepTools = loaded.specs;
@@ -253,7 +348,7 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
       let taskLog = null as Message[] | null; // set by a task call, kept on its tool message
       if (depth === 0) {
         const system = messages[0]?.role === "system" ? String(messages[0].content ?? "") : "";
-        stepHandlers.task = (args) => runTask(String(args.prompt ?? ""), system, options, (log) => void (taskLog = log));
+        stepHandlers.task = (args) => runTask(args, system, options, (log) => void (taskLog = log));
         builtins.push(TASK_SPEC);
       }
       let streamed = false;
@@ -306,7 +401,8 @@ export async function runTurn(messages: Message[], userInput: string | null, opt
         messages[messages.length - 1] = { ...last, content: (last.content ?? "") + footer };
       }
     }
-    throw new Error(`stopped after max_steps=${maxSteps}`);
+    const summary = progressed ? await wrapUpMaxSteps(messages, request, maxSteps, options) : "";
+    throw new MaxStepsReached(maxSteps, summary);
   } catch (error) {
     if (progressed) closeInterruptedTurn(messages, error);
     else messages.splice(startLen);

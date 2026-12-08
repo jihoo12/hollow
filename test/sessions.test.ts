@@ -30,11 +30,11 @@ test("the bundled default profile prompt", async (t) => {
   assert.ok(prompt.startsWith("You are hollow"));
   assert.ok(prompt.includes(`profile "default" at ${bundled}`));
   assert.ok(prompt.includes(path.join(profiles.WEB_DIR, "API.md")));
-  assert.doesNotMatch(prompt, /\{\{(profile|core_dir|web_dir|node_version|profile_errors)\}\}/);
+  assert.doesNotMatch(prompt, /\{\{(profile|core_dir|web_dir|node_version|delegates|profile_errors)\}\}/);
   assert.doesNotMatch(prompt, /Fix these profile errors/);
   assert.ok(prompt.length < 6000, `prompt is ${prompt.length} chars`);
-  for (const name of ["subagent", "recovery", "context-warn", "room"]) {
-    assert.ok(profiles.profilePrompt(bundled, name, { index: "I", tokens: "1", name: "claude", others: "hollow" }), name);
+  for (const name of ["subagent", "delegate", "recovery", "context-warn", "max-steps"]) {
+    assert.ok(profiles.profilePrompt(bundled, name, { index: "I", tokens: "1", name: "claude", mode: "read-only", max_steps: "50" }), name);
   }
   assert.match(profiles.profilePrompt(bundled, "recovery", { index: "THE INDEX" }), /THE INDEX$/);
   assert.equal(profiles.profilePrompt(bundled, "missing"), "");
@@ -249,9 +249,8 @@ test("--json prints the turn as JSON lines; piped input joins the prompt", async
   assert.equal(code, 0, err);
   assert.equal(calls[0].messages.at(-1)!.content, "count these\n\n<stdin>\nline 1\nline 2\n</stdin>");
   const events = out.trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(events.map((event) => event.type), ["turn_start", "speaker", "tool_call", "tool_result", "message", "done"]);
-  assert.equal(events[1].name, "hollow");
-  assert.equal(events[2].detail, "echo hi");
+  assert.deepEqual(events.map((event) => event.type), ["turn_start", "tool_call", "tool_result", "message", "done"]);
+  assert.equal(events[1].detail, "echo hi");
   assert.equal(events.at(-1).answer, "two lines");
   assert.deepEqual(events.at(-1).stats, { steps: 2, toolCalls: 1, inputTokens: 0 });
 
@@ -423,10 +422,66 @@ test("a turn that fails after a tool ran is saved", async (t) => {
 
 test("an incomplete first turn is not saved", async (t) => {
   const { directory, run } = setup(t);
-  const { code, err } = await run("--max-steps", "0", "question");
+  fakeChat(t, () => {
+    throw new Error("boom");
+  });
+  const { code, err } = await run("question");
   assert.equal(code, 1);
-  assert.match(err, /max_steps=0/);
+  assert.match(err, /boom/);
   assert.deepEqual(storage.listSessions(directory), []);
+});
+
+test("max_steps defaults to unlimited (0), respects config/CLI caps, --json incomplete, and REPL /continue", async (t) => {
+  const { root, directory, run } = setup(t);
+  const profile = path.join(root, "profiles", "default");
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, "PROMPT.md"), "sys");
+
+  // 0) Unlimited by default: runs past multiple tool steps without hitting a cap
+  let step = 0;
+  fakeChat(t, () => (++step <= 3 ? { tool_calls: [toolCall(`u${step}`, `echo s${step}`)] } : { content: "finished all 3" }));
+  const unlimitedRun = await run("run 3 steps");
+  assert.equal(unlimitedRun.code, 0, unlimitedRun.err);
+  assert.match(unlimitedRun.out, /finished all 3/);
+
+  fs.writeFileSync(path.join(profile, "config.json"), JSON.stringify({ max_steps: 1 }));
+
+  // --max-steps 0 overrides config.json max_steps back to unlimited
+  step = 0;
+  fakeChat(t, () => (++step <= 2 ? { tool_calls: [toolCall(`o${step}`, `echo o${step}`)] } : { content: "override unlimited" }));
+  const overrideRun = await run("--max-steps", "0", "run 2 steps");
+  assert.equal(overrideRun.code, 0, overrideRun.err);
+  assert.match(overrideRun.out, /override unlimited/);
+
+  // 1) --json emits an incomplete event with the wrap-up summary when max_steps is reached
+  fakeChat(
+    t,
+    { tool_calls: [toolCall("c1", "echo part1")] },
+    { content: "Done: part1. Next: part2." },
+  );
+  const jsonRun = await run("--json", "finish both");
+  assert.equal(jsonRun.code, 1);
+  const events = jsonRun.out.trim().split("\n").map((line) => JSON.parse(line));
+  const incomplete = events.find((event) => event.type === "incomplete");
+  assert.ok(incomplete, `expected incomplete event in ${jsonRun.out}`);
+  assert.equal(incomplete.reason, "max_steps");
+  assert.equal(incomplete.max_steps, 1);
+  assert.match(incomplete.summary, /Done: part1/);
+
+  // 2) REPL /continue picks up the saved incomplete session cleanly
+  fakeChat(
+    t,
+    { tool_calls: [toolCall("c1", "echo step1")] },
+    { content: "Done: step1. Next: step2." },
+    { content: "All done with step2!" },
+  );
+  scriptLines(t, ["do two steps", "/continue", "/quit"]);
+  const replRun = await run("--max-steps", "1");
+  assert.equal(replRun.code, 0, replRun.err);
+  assert.match(replRun.err, /reached max_steps=1; progress saved/);
+  assert.match(replRun.out, /All done with step2!/);
+  const saved = storage.loadSession(directory);
+  assert.equal(saved.messages.at(-1)!.content, "All done with step2!");
 });
 
 test("a failed save keeps the in-memory and on-disk state", async (t) => {

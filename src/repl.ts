@@ -5,15 +5,14 @@ import readline from "node:readline";
 import { Interrupted, interrupt, isInterrupt } from "./abort.ts";
 import * as context from "./context.ts";
 import * as oauth from "./oauth.ts";
-import { buildInitialMessages } from "./agent.ts";
+import { buildInitialMessages, MaxStepsReached } from "./agent.ts";
 import { applySystemPrompt, createProfile, listProfiles, loadSystemPrompt, profileDir, profileName } from "./profiles.ts";
 import {
   activateSession, authModeOf, EFFORT_LEVELS, normalizeEffort, printSessions, profileDiffText, replaceMessages,
-  sessionEffort, sessionModel, showSessionId, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, showSessionId, undoProfile,
 } from "./sessions.ts";
 import type { Args, Session } from "./types.ts";
 import { errorText } from "./types.ts";
-import { participants, room, runRoomTurn } from "./room.ts";
 import * as ui from "./ui.ts";
 
 export const BLOCK = '"""';
@@ -173,7 +172,7 @@ export class Repl {
   credentials: oauth.Credentials | null;
   authMode: string;
   session: Session;
-  commands: Record<string, (argument: string) => Promise<void> | void>;
+  commands: Record<string, (argument: string, signal?: AbortSignal) => Promise<void> | void>;
 
   constructor(args: Args, credentials: oauth.Credentials | null, session: Session) {
     this.args = args;
@@ -184,6 +183,7 @@ export class Repl {
       "/model": (argument) => this.model(argument),
       "/effort": (argument) => this.effort(argument),
       "/profile": (argument) => this.profile(argument),
+      "/continue": (argument, signal) => this.continueTurn(argument, signal),
       "/sessions": () => printSessions(this.args.sessionsDir),
       "/resume": (argument) => this.switchSession(argument),
       "/new": () => this.switchSession(null),
@@ -201,7 +201,7 @@ export class Repl {
     const effort = sessionEffort(this.args, this.session) ?? "default";
     ui.eprint(
       `hollow (${model}, ${this.authMode}, effort=${effort}, profile=${profileName(this.args, this.session)})  ` +
-        "/model  /effort  /profile  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
+        "/model  /effort  /profile  /continue  /context  /diff  /undo  /agents  /sessions  /resume [id]  /new  /clear  /quit  " +
         '(multi-line: """ ... """ or end a line with \\)',
     );
     try {
@@ -219,8 +219,8 @@ export class Repl {
     const command = space < 0 ? input : input.slice(0, space);
     const argument = space < 0 ? "" : input.slice(space + 1).trim();
     const handler = Object.hasOwn(this.commands, command) ? this.commands[command] : null;
-    if (handler) await handler(argument);
-    else await runRoomTurn(this.args, this.session, this.credentials, input, signal);
+    if (handler) await handler(argument, signal);
+    else await runSessionTurn(this.args, this.session, this.credentials, input, signal);
     return true;
   }
 
@@ -246,7 +246,7 @@ export class Repl {
         if (!(await this.handle(input, controller.signal))) return;
       } catch (error) {
         if (isInterrupt(error)) ui.eprint("\n[interrupted]");
-        else ui.eprint(`[error] ${errorText(error)}`);
+        else if (!(error instanceof MaxStepsReached)) ui.eprint(`[error] ${errorText(error)}`);
       } finally {
         reader.onInterrupt = null;
       }
@@ -329,14 +329,19 @@ export class Repl {
     ui.eprint(`[profile: ${name}]`);
   }
 
-  /** Who is in the group chat, and who answers a message without @mentions. */
+  /** External coding agents available for hollow's task tool to delegate to. */
   agents(): void {
-    const last = room(this.session).last;
-    for (const agent of participants(this.args, this.session)) {
-      const state = agent.available ? (agent.name === last ? "answers by default" : "available") : `not found: ${agent.command}`;
-      ui.print(`  ${agent.name === last ? "*" : " "} @${agent.name.padEnd(8)} ${state}${agent.model ? `  (model ${agent.model})` : ""}`);
+    ui.print(`  * hollow   primary agent`);
+    for (const delegate of sessionDelegates(this.args, this.session)) {
+      const state = delegate.available ? "delegate (available)" : `not found: ${delegate.command}`;
+      ui.print(`    ${delegate.name.padEnd(8)} ${state}${delegate.model ? `  (model ${delegate.model})` : ""}`);
     }
-    ui.print("Mention @name (or @all) to bring agents in; they can hand over to each other with @name.");
+    ui.print("hollow owns the conversation and delegates to installed agents via its task tool when helpful.");
+  }
+
+  async continueTurn(argument: string, signal?: AbortSignal): Promise<void> {
+    const text = argument ? `continue: ${argument}` : "continue";
+    await runSessionTurn(this.args, this.session, this.credentials, text, signal);
   }
 
   async switchSession(resume: string | null): Promise<void> {
