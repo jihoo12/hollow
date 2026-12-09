@@ -85,7 +85,9 @@ the label implicit feedback gave each one). Commands return 409 while a turn run
 
 **Conversation tree.** Every turn is a node (`T1`, `T2`, …). `messages` is the active path from the root to
 `tree.head`, which is all the model sees. `tree.nodes` lists every turn: `{id, parent, active, prompt, reply,
-tools, messages, index, created_at, pos?}` (`index` is the turn's user message in `messages` when `active`).
+tools, messages, index, created_at, pos?, tokens, label?, body}` (`index` is the turn's user message in `messages` when `active`;
+`tokens` estimates the turn's own messages, so a path's context is the sum along it; `label` is the turn's implicit-feedback label
+once it has one other than `pending`; `body` is the turn's messages for display).
 `/api/edit` branches: the edited turn and the ones after it stay in the tree as another branch.
 
 `/api/edit` only takes the index of a message the user wrote (`role: "user"`, not a context note the

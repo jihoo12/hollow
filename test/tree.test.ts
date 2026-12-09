@@ -3,6 +3,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import * as cli from "../src/cli.ts";
+import * as feedback from "../src/feedback.ts";
 import * as sessions from "../src/sessions.ts";
 import * as storage from "../src/storage.ts";
 import * as tree from "../src/tree.ts";
@@ -103,4 +104,24 @@ test("checking out no turn starts a new root next to the old conversation", asyn
   const saved = storage.loadSession(directory);
   const view = tree.view(saved.tree as tree.ConvTree, saved.messages);
   assert.deepEqual(view.nodes.map((n) => [n.id, n.parent, n.active]), [["T1", null, false], ["T2", null, true]]);
+});
+
+test("the tree view carries each turn's feedback label and tokens, also on a branch left behind", async (t) => {
+  const { args } = setup(t);
+  const session = await sessions.activateSession(args, "api-key", null);
+  fakeChat(t, { content: "Answer one." });
+  await capture(() => sessions.runSessionTurn(args, session, null, "summarize the log"));
+  const index = session.messages.findIndex((m) => m.role === "user");
+  fakeChat(t, { content: "Answer two." });
+  await capture(() => sessions.runSessionTurn(args, session, null, "summarize only the errors", undefined, { from: index }));
+
+  const turns = feedback.feedbackOf(session);
+  assert.deepEqual(turns.map((turn) => turn.node), ["T1", "T2"]);
+  const view = sessions.sessionTreeView(session);
+  const byId = Object.fromEntries(view.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.T1.active, false);
+  assert.equal(byId.T1.label, "retried");
+  assert.equal(byId.T2.label, undefined); // still pending
+  assert.ok((byId.T1.tokens ?? 0) > 0 && (byId.T2.tokens ?? 0) > 0);
+  assert.equal(byId.T1.body, undefined);
 });

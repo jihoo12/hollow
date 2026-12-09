@@ -160,6 +160,8 @@ export interface TreeView {
     created_at: string;
     pos?: { x: number; y: number };
     body?: Message[]; // the turn's messages, with withMessages
+    tokens?: number; // estimated tokens of the turn's own messages (the UI sums them along a path)
+    label?: string; // the implicit-feedback label of the turn, when it has one
   }>;
 }
 

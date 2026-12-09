@@ -7,7 +7,7 @@ import { agentConfigFrom, listDelegatesFrom, type AgentConfig, type DelegateInfo
 import * as llm from "./llm.ts";
 import * as oauth from "./oauth.ts";
 import * as checkpoints from "./checkpoints.ts";
-import { NOTE_PREFIX } from "./context.ts";
+import { estimateTokens, NOTE_PREFIX } from "./context.ts";
 import * as feedback from "./feedback.ts";
 import { applySystemPrompt, makePrompts, makeRefresh, profileConfig, profileDir, profileName, promptsDisabled } from "./profiles.ts";
 import * as ram from "./ram.ts";
@@ -184,6 +184,23 @@ export async function checkoutTurn(args: Args, session: Session, authMode: strin
   await replaceMessages(args, session, authMode, messages);
 }
 
+/**
+ * The tree as the UI draws it: every turn with its estimated tokens and the implicit-feedback label it
+ * earned (records written before turns were linked to the tree are matched by message index).
+ */
+export function sessionTreeView(session: Session, withMessages = false): treeMod.TreeView {
+  const tree = treeMod.view(sessionTree(session), session.messages, true);
+  const turns = feedback.feedbackOf(session);
+  const byNode = new Map(turns.filter((t) => t.node).map((t) => [t.node, t]));
+  for (const node of tree.nodes) {
+    node.tokens = Math.round(estimateTokens(node.body ?? []));
+    const turn = byNode.get(node.id) ?? (node.index !== null ? turns.find((t) => !t.node && t.index === node.index) : undefined);
+    if (turn && turn.label !== "pending") node.label = turn.label;
+    if (!withMessages) delete node.body;
+  }
+  return tree;
+}
+
 /** /tree: the conversation's turns as an indented outline; `*` marks the active path, `>` the head. */
 export function describeTree(session: Session): string {
   const { head, nodes } = treeMod.view(sessionTree(session), session.messages);
@@ -345,6 +362,7 @@ export async function runSessionTurn(
   } catch (error) {
     reportProfileChanges(saved, hooks);
     if (JSON.stringify(messages) !== JSON.stringify(base)) {
+      tagTurn(); // feedback records the tree turn it is about
       feedback.endTurn(turns, started, {
         messages,
         userInput,
@@ -363,6 +381,7 @@ export async function runSessionTurn(
     throw error;
   }
   reportProfileChanges(saved, hooks);
+  tagTurn();
   feedback.endTurn(turns, started, { messages, userInput, profileChanged: profileChanged() });
   await save();
 }

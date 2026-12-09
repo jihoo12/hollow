@@ -71,6 +71,8 @@ export interface FeedbackTurn {
   label: FeedbackLabel;
   final: boolean;
   harvested?: { at: string; file?: string; rejected?: string };
+  /** The conversation-tree turn (T1, T2, …) this record is about, when the session has a tree. */
+  node?: string;
 }
 
 export const WEIGHTS: Record<SignalKind, number> = {
@@ -338,6 +340,8 @@ export function endTurn(turns: FeedbackTurn[], start: TurnStart, end: TurnEnd): 
       label: "pending",
       final: false,
     };
+    const node = end.messages[index]?.turn;
+    if (!turn.node && typeof node === "string") turn.node = node;
     const reply = [...added].reverse().find((m) => m.role === "assistant" && typeof m.content === "string" && m.content.trim());
     if (reply) turn.reply = String(reply.content).slice(-1500);
     const tools = buildTrace(added).flatMap((step) => step.tools.map((t) => `${t.name}(${t.preview})${t.error ? " [ERR]" : ""}`));

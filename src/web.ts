@@ -22,7 +22,7 @@ import {
 } from "./profiles.ts";
 import {
   activateSession, authModeOf, contextWarn, EFFORT_LEVELS, firstUserText, normalizeEffort, replaceMessages,
-  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, sessionTree, checkoutTurn, undoProfile,
+  runSessionTurn, sessionDelegates, sessionEffort, sessionModel, sessionTree, sessionTreeView, checkoutTurn, undoProfile,
 } from "./sessions.ts";
 import * as treeMod from "./tree.ts";
 import * as checkpoints from "./checkpoints.ts";
@@ -429,7 +429,7 @@ export class WebApp {
 
   /** The conversation tree for the canvas: every turn with its messages (display fields only, never sent to the model). */
   treeState(): treeMod.TreeView {
-    const tree = treeMod.view(sessionTree(this.session), this.session.messages, true);
+    const tree = sessionTreeView(this.session, true);
     for (const node of tree.nodes) {
       const start = node.index;
       node.body = (node.body ?? []).map((message, i) => visibleMessage(message, start === null ? undefined : start + i) as Message);
